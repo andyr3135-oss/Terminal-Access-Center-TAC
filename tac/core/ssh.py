@@ -161,6 +161,7 @@ OUTCOMES = {
     "unreachable": ("경로 없음", "네트워크 경로가 없습니다. 주소와 라우팅을 확인하세요."),
     "closed": ("연결 끊김", "접속 중 서버가 연결을 끊었습니다. 서버 로그와 MaxStartups·세션 제한을 확인하세요."),
     "error": ("기타 오류", "분류하지 못한 오류입니다. 아래 원문을 확인하세요."),
+    "remote_exit": ("원격 셸 종료", "접속은 정상이었고, 마지막 명령이 0이 아닌 종료 코드로 끝났습니다."),
 }
 
 
@@ -178,7 +179,8 @@ def classify(code: int | None, stderr: str) -> str:
         return "auth"
     if "Connection refused" in text:
         return "refused"
-    if "timed out" in text:
+    if "timed out" in text or re.search(r"Timeout, server \S+ not responding", text):
+        # ServerAlive gave up: the link went silent mid-session.
         return "timeout"
     if "Could not resolve hostname" in text or "Name or service not known" in text:
         return "dns"

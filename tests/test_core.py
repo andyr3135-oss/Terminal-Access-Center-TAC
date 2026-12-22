@@ -98,7 +98,8 @@ class Classify(unittest.TestCase):
         for want, (code, err) in self.CASES.items():
             self.assertEqual(ssh.classify(code, err), want, want)
         self.assertEqual(ssh.classify(None, ""), "timeout")
-        self.assertEqual(set(self.CASES), set(ssh.OUTCOMES))
+        # remote_exit comes only from an interactive session (terminal.Session.outcome).
+        self.assertEqual(set(self.CASES) | {"remote_exit"}, set(ssh.OUTCOMES))
 
 
 class HostKeys(unittest.TestCase):

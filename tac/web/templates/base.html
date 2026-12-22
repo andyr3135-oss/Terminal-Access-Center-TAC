@@ -6,6 +6,7 @@
 <title>{% block title %}TAC{% endblock %} · Terminal Access Center</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='tac.css') }}">
 <script src="{{ url_for('static', filename='tac.js') }}" defer></script>
+{% block head %}{% endblock %}
 </head>
 <body>
 <div class="shell">

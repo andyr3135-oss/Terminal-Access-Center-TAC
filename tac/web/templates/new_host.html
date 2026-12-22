@@ -2,19 +2,42 @@
 {% block title %}대상 등록{% endblock %}
 {% block path %}<a href="{{ url_for('index') }}">접속 대상</a><b>대상 등록</b>{% endblock %}
 {% block body %}
-<div class="head"><div><h1>대상 등록</h1><p class="lead">비밀번호는 저장하지 않습니다. 키 인증을 쓰려면 이미 가진 개인 키 파일의 경로만 지정합니다.</p></div></div>
+<div class="head"><div><h1>대상 등록</h1><p class="lead">비밀번호는 저장하지 않습니다. 키 인증을 쓰면 이미 가진 개인 키를 목록에서 고르거나 새로 만들 수 있습니다.</p></div></div>
 <ol class="steps" aria-label="진행 단계"><li aria-current="step">1 대상 등록</li><li>2 호스트 키 확인</li><li>3 접속 점검</li><li>4 터미널·SFTP</li></ol>
+
+{% if config %}
+<form class="panel" method="post" action="{{ url_for('import_hosts') }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <header><h2>~/.ssh/config에서 가져오기</h2><small>이미 쓰던 접속 설정 {{ config|length }}개를 찾았습니다</small></header>
+  <div class="table"><table>
+    <thead><tr><th></th><th>이름</th><th>접속 정보</th><th>키</th></tr></thead>
+    <tbody>{% for c in config %}{% set dup = (c.host, c.port, c.user) in known_names %}
+      <tr><td><input type="checkbox" name="alias" value="{{ c.name }}" aria-label="{{ c.name }} 가져오기" {% if dup %}disabled{% else %}checked{% endif %}></td>
+      <td><b>{{ c.name }}</b>{% if dup %}<small class="block">이미 등록됨</small>{% endif %}</td>
+      <td class="mono">{{ c.user }}@{{ c.host }}:{{ c.port }}</td>
+      <td class="small">{% if c.key %}<span class="mono">{{ c.key.split('/')[-1] }}</span>{% elif c.key_note %}<span class="badt">{{ c.key_note }}</span>{% else %}<span class="muted">기본 키</span>{% endif %}</td></tr>
+    {% endfor %}</tbody></table></div>
+  <div class="pad actions"><button class="primary">선택한 대상 가져오기</button><span class="hint">ProxyJump 같은 고급 옵션은 가져오지 않습니다. 호스트 키는 대상마다 다시 확인합니다.</span></div>
+</form>
+{% endif %}
+
 <form class="panel form" method="post">
   <input type="hidden" name="csrf" value="{{ csrf }}">
+  <h2>직접 입력</h2>
   <label>이름<input name="name" required maxlength="40" value="{{ form.get('name','') }}" placeholder="예: 시험 VM"></label>
   <div class="row3">
     <label>호스트<input name="host" required value="{{ form.get('host','') }}" placeholder="example.com 또는 192.0.2.10" autocomplete="off"></label>
     <label>포트<input name="port" required inputmode="numeric" value="{{ form.get('port','22') }}"></label>
     <label>사용자<input name="user" required value="{{ form.get('user','') }}" autocomplete="off"></label>
   </div>
-  <label>개인 키 경로 <small>(선택 · 홈 안의 600 권한 파일)</small><input name="key" value="{{ form.get('key','') }}" placeholder="~/.ssh/id_ed25519" autocomplete="off"></label>
+  <label>개인 키 <small>(선택)</small>
+    <select name="key">
+      <option value="">기본 키 / 비밀번호</option>
+      {% for k in keys %}<option value="{{ k.path }}" {% if k.problem %}disabled{% endif %} {% if form.get('key') == k.path %}selected{% endif %}>{{ k.name }} ({{ k.kind }}){% if k.problem %} — {{ k.problem }}{% endif %}</option>{% endfor %}
+    </select>
+  </label>
   <label>메모 <small>(선택)</small><input name="note" maxlength="200" value="{{ form.get('note','') }}"></label>
-  <p class="hint">키를 비워 두면 OpenSSH 기본 키를 사용합니다. 에이전트 전달, X11 전달, 사용자 ssh_config는 쓰지 않습니다.</p>
+  <p class="hint">에이전트 전달, X11 전달, 사용자 ssh_config는 쓰지 않습니다. 키가 없으면 대상 화면에서 새로 만들고 서버에 설치할 수 있습니다.</p>
   <div class="actions"><a class="button" href="{{ url_for('index') }}">취소</a><button class="primary">등록하고 다음 단계로</button></div>
 </form>
 {% endblock %}

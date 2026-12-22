@@ -44,6 +44,9 @@ class Store:
         self.lock = threading.Lock()
         with self.db() as db:
             db.executescript(SCHEMA)
+            cols = {r[1] for r in db.execute("pragma table_info(transfers)")}
+            if "resume" not in cols:  # added in the second build
+                db.execute("alter table transfers add column resume integer default 0")
         os.chmod(self.path, 0o600)
 
     def db(self):
@@ -79,6 +82,12 @@ class Store:
             from .ssh import Invalid
             raise Invalid("같은 호스트·포트·사용자 조합이 이미 등록되어 있습니다.") from None
 
+    def update_host(self, hid: int, **f):
+        allowed = {k: v for k, v in f.items() if k in ("name", "key", "note")}
+        if allowed:
+            cols = ",".join(f"{k}=?" for k in allowed)
+            self.x(f"update hosts set {cols} where id=?", (*allowed.values(), hid))
+
     def delete_host(self, hid: int):
         self.x("delete from hosts where id=?", (hid,))
 
@@ -94,7 +103,7 @@ class Store:
         t = now()
         return self.x("""insert into transfers(host_id,direction,local,remote,size,state,created,updated)
                          values(?,?,?,?,?,?,?,?)""",
-                      (f["host_id"], f["direction"], f["local"], f["remote"], f.get("size"), "queued", t, t))
+                      (f["host_id"], f["direction"], f["local"], f["remote"], f.get("size"), "ready", t, t))
 
     def update_transfer(self, tid, **f):
         f["updated"] = now()
@@ -104,6 +113,10 @@ class Store:
     def transfer(self, tid):
         rows = self.q("select t.*, h.name host_name from transfers t join hosts h on h.id=t.host_id where t.id=?", (tid,))
         return rows[0] if rows else None
+
+    def transfers_in(self, states, oldest=False):
+        marks = ",".join("?" * len(states))
+        return self.q(f"select * from transfers where state in ({marks}) order by id {'asc' if oldest else 'desc'}", tuple(states))
 
     def transfers(self, hid=None, limit=50):
         if hid:

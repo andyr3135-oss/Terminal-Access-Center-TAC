@@ -1,19 +1,29 @@
 """Browser check against a real SSH target (the isolated LAC lab VM by default).
 
 python -m tests.check_browser [--out DIR]
-Env: TAC_LIVE_HOST/PORT/USER/KEY override the target. Uses a temporary data
-dir and a test file inside home; on the target only ~/tac-browser-sample.bin
-is written.
+Env: TAC_LIVE_HOST/PORT/USER/KEY override the target. Uses a temporary home
+and data dir; on the target only ~/sample.bin and ~/tac-browser-sample.bin
+are written.
+
+Flow: locked page → quick connect → host key confirmation → key check →
+closed-port classification → browser terminal (type, run, exit) → file
+browser upload with progress → interrupt and resume → SHA-256 verified →
+download back to the browser → every page at four sizes and two themes.
 """
 import argparse
 import os
+import re
 import secrets
 import shutil
+import subprocess
 import tempfile
 import threading
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
+
+# Every action here waits for at least one ssh round trip to a slow TCG VM.
+expect.set_options(timeout=60000)
 from werkzeug.serving import make_server
 
 from tac.web.app import create_app
@@ -34,10 +44,15 @@ def main():
     # A throwaway home keeps the account name out of screenshots and paths.
     root = Path(tempfile.mkdtemp(prefix="tac-demo-"))
     home, data = root / "home", root / "home/.local/state/tac"
-    (home / ".ssh").mkdir(parents=True)
+    (home / ".ssh").mkdir(parents=True, mode=0o700)
     key = home / ".ssh/lab_ed25519"
     shutil.copyfile(os.path.expanduser(KEY), key)
     os.chmod(key, 0o600)
+    pub = subprocess.run(["ssh-keygen", "-y", "-f", str(key)], capture_output=True, text=True, check=True).stdout
+    key.with_suffix(".pub").write_text(pub)
+    (home / ".ssh/config").write_text(
+        "Host lab-vm\n  HostName %s\n  Port %s\n  User %s\n  IdentityFile ~/.ssh/lab_ed25519\n"
+        "Host web-01\n  HostName 192.0.2.20\n  User deploy\n" % (HOST, PORT, USER))
     sample_dir = home / "Documents"
     sample_dir.mkdir()
     sample = sample_dir / "sample.bin"
@@ -51,7 +66,7 @@ def main():
     try:
         with sync_playwright() as pw:
             b = pw.chromium.launch()
-            ctx = b.new_context(viewport={"width": 1440, "height": 900})
+            ctx = b.new_context(viewport={"width": 1440, "height": 900}, accept_downloads=True)
             p = ctx.new_page()
             p.set_default_timeout(90000)
             p.on("pageerror", lambda e: errors.append(str(e)))
@@ -62,24 +77,21 @@ def main():
             errors.clear()  # the locked page above answers 401 on purpose
             p.evaluate("localStorage.setItem('tac-theme','light')")
             p.reload()
-            expect(p.get_by_role("heading", name="접속 대상", exact=True)).to_be_visible()
+            expect(p.get_by_role("heading", name="어디에 접속할까요?")).to_be_visible()
             p.screenshot(path=out / "empty.png")
 
-            def add(name, port):
-                p.get_by_role("link", name="대상 등록").first.click()
-                p.fill("input[name=name]", name)
-                p.fill("input[name=host]", HOST)
-                p.fill("input[name=port]", port)
-                p.fill("input[name=user]", USER)
-                p.fill("input[name=key]", str(key))
-                p.get_by_role("button", name="등록하고 다음 단계로").click()
-                expect(p.locator(".flash.ok")).to_contain_text("호스트 키 확인")
+            def quick(address, with_key=True):
+                p.goto(base + "/")
+                p.fill("input[name=address]", address)
+                if with_key:
+                    p.select_option("select[name=key]", str(key))
+                p.get_by_role("button", name="접속 준비 →").click()
 
-            # 1) register → host key (confirmation required) → check
-            add("시험 VM", PORT)
-            expect(p.get_by_role("button", name="접속 점검")).to_be_disabled()
-            p.get_by_role("button", name="호스트 키 조회").click()
-            expect(p.locator(".fp").first).to_contain_text("SHA256:")
+            # 1) one line → fingerprint shown → confirmation required → key check
+            quick(f"{USER}@{HOST}:{PORT}")
+            expect(p.locator("#hostkey .fp").first).to_contain_text("SHA256:")
+            expect(p.locator("#hostkey .callout")).to_contain_text("처음 보는 서버")
+            expect(p.get_by_role("button", name=">_ 터미널 열기")).to_be_disabled()
             p.screenshot(path=out / "hostkey.png")
             p.get_by_role("button", name="이 키를 신뢰하고 등록").click()   # blocked: box unchecked
             expect(p.locator("input[name=confirm]")).to_be_visible()
@@ -88,28 +100,51 @@ def main():
             expect(p.locator("#hostkey .badge.ok")).to_be_visible()
             p.get_by_role("button", name="접속 점검").click()
             expect(p.locator(".flash")).to_contain_text("성공")
-            vm = p.url
+            vm = p.url.split("#")[0]
             p.screenshot(path=out / "host.png", full_page=True)
 
             # 2) failure classification: same VM, closed port
-            add("닫힌 포트", "25499")
-            p.get_by_role("button", name="호스트 키 조회").click()
+            quick(f"{USER}@{HOST}:25499", with_key=False)
             expect(p.locator(".flash.error")).to_contain_text("연결 거부")
 
-            # 3) upload, interrupt, resume, verify
-            p.goto(vm + "#transfer")
-            p.fill("input[name=local]", str(sample))
-            p.fill("input[name=remote]", "tac-browser-sample.bin")
-            p.check("input[name=overwrite]")
-            p.get_by_role("button", name="전송 시작").click()
-            expect(p.locator("[data-state]")).to_contain_text("전송 중")
+            # 3) browser terminal: type a command, read its output, exit
+            p.goto(vm)
+            p.get_by_role("button", name=">_ 터미널 열기").click()
+            rows = p.locator(".xterm-rows")
+            expect(rows).to_contain_text("$", timeout=60000)
+            expect(p.locator("[data-term-state]")).to_have_text("연결됨")
+            p.locator(".xterm-helper-textarea").focus()
+            p.keyboard.type("clear; echo TAC-$((6*7)) && uname -s && ls\n")
+            expect(rows).to_contain_text("TAC-42")
+            expect(rows).to_contain_text("Linux")
+            expect(rows).to_contain_text("reports")
+            p.screenshot(path=out / "terminal.png")
+            p.keyboard.type("exit\n")
+            expect(p.locator("[data-term-end]")).to_contain_text("정상 종료")
+            expect(p.get_by_role("button", name="다시 접속")).to_be_visible()
+            p.get_by_role("button", name="다시 접속").click()       # a fresh session for the page matrix
+            expect(p.locator(".xterm-rows")).to_contain_text("$", timeout=60000)
+            term = p.url
+
+            # 4) file browser: pick a file → TAC → sftp with live progress
+            p.goto(vm + "/files")
+            expect(p.locator(".crumbs [aria-current]")).to_have_text(USER)
+            p.screenshot(path=out / "files.png")
+            p.check("[data-upload] input[name=overwrite]")
+            p.set_input_files("[data-file]", str(sample))
+            expect(p.locator(".flash.ok")).to_contain_text("올리기 시작")
+            bar = p.locator("[data-active] li").first.locator("[data-bar]")
             for _ in range(180):
-                if float(p.locator("[data-bar]").get_attribute("value") or 0) > 0 and p.locator("[data-bar]").evaluate("e => e.value") > 4 * 1024 * 1024:
+                if bar.is_visible() and bar.evaluate("e => e.value") > 4 * 1024 * 1024:
                     break
                 p.wait_for_timeout(500)
             else:
-                raise AssertionError("progress did not advance")
-            p.screenshot(path=out / "transfer-running.png")
+                raise AssertionError("upload progress did not advance")
+            expect(p.locator("[data-active] li").first.locator("[data-line]")).to_contain_text("/s")
+            p.screenshot(path=out / "files-uploading.png")
+
+            # 5) interrupt and resume the same upload, then verify
+            p.locator("[data-active] li").first.locator("a").first.click()
             p.get_by_role("button", name="중단").click()
             expect(p.locator(".steps li.warn")).to_contain_text("중단")
             p.screenshot(path=out / "transfer-interrupted.png")
@@ -118,9 +153,24 @@ def main():
             expect(p.locator(".okt")).to_have_text("두 값이 같습니다")
             p.screenshot(path=out / "transfer-verified.png", full_page=True)
             transfer = p.url
+            assert not list((data / "uploads").rglob("*.bin")), "staged copy should be removed after verification"
 
-            # 4) each page at four sizes and two themes, no horizontal overflow
-            pages = {"index": base + "/", "host": vm, "transfer": transfer, "audit": base + "/audit", "new": base + "/hosts/new"}
+            # 6) download it back and save through the browser
+            p.goto(vm + "/files")
+            row = p.locator("tr").filter(has=p.locator(".fname", has_text=re.compile(r"^sample\.bin$")))
+            row.get_by_role("button", name="↓ 받기").click()
+            expect(p.locator(".flash.ok")).to_contain_text("받기 시작")
+            save = p.locator("[data-active] li").first.get_by_role("link", name="저장")
+            expect(save).to_be_visible(timeout=180000)
+            with p.expect_download() as dl:
+                save.click()
+            got = Path(dl.value.path())
+            assert got.read_bytes() == sample.read_bytes(), "downloaded bytes differ"
+            p.screenshot(path=out / "files-done.png")
+
+            # 7) every page at four sizes and two themes, no horizontal overflow
+            pages = {"index": base + "/", "host": vm, "files": vm + "/files", "terminal": term,
+                     "transfer": transfer, "audit": base + "/audit", "new": base + "/hosts/new"}
             for theme in ("light", "dark"):
                 p.evaluate(f"localStorage.setItem('tac-theme','{theme}')")
                 for w, h in SIZES:
@@ -128,12 +178,18 @@ def main():
                     for name, url in pages.items():
                         p.goto(url)
                         expect(p.locator("html")).to_have_attribute("data-theme", theme)
+                        if name == "terminal":
+                            expect(p.locator(".xterm-rows")).to_contain_text("$")
+                            assert p.evaluate("""(() => { const s = document.querySelector('.screen').getBoundingClientRect();
+                                const r = document.querySelector('.xterm-screen').getBoundingClientRect();
+                                return r.right <= s.right + 1; })()"""), ("terminal wider than its box", w)
                         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), (name, w, theme)
                         p.screenshot(path=out / f"{name}-{theme}-{w}x{h}.png")
             assert not errors, errors
             b.close()
     finally:
         srv.shutdown()
+        app.extensions["tac"]["terms"].close_all()
         shutil.rmtree(root, ignore_errors=True)
     print("TAC browser check passed")
 

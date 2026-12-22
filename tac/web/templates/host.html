@@ -5,13 +5,17 @@
 {% set last = checks[0].outcome if checks else none %}
 <div class="head">
   <div><h1>{{ h.name }}</h1><p class="lead mono">{{ t.label }}{% if h.key %} · {{ h.key.split('/')[-1] }}{% endif %}</p></div>
-  <form method="post" action="{{ url_for('check', hid=h.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary" {% if not keys %}disabled title="호스트 키를 먼저 등록하세요"{% endif %}>접속 점검</button></form>
+  <div class="actions">
+    <form method="post" action="{{ url_for('shell', hid=h.id) }}" data-term-form><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary" {% if not keys %}disabled title="호스트 키를 먼저 등록하세요"{% endif %}>&gt;_ 터미널 열기</button></form>
+    <a class="button {% if not keys %}disabled{% endif %}" href="{{ url_for('files', hid=h.id) }}" {% if not keys %}aria-disabled="true" tabindex="-1"{% endif %}>⇅ 파일 탐색</a>
+    <form method="post" action="{{ url_for('check', hid=h.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button {% if not keys %}disabled title="호스트 키를 먼저 등록하세요"{% endif %}>접속 점검</button></form>
+  </div>
 </div>
 <ol class="steps" aria-label="진행 단계">
   <li class="done">1 대상 등록</li>
   <li class="{{ 'done' if keys else 'now' }}">2 호스트 키 확인</li>
-  <li class="{{ 'done' if last == 'ok' else ('now' if keys else '') }}">3 접속 점검</li>
-  <li class="{{ 'now' if last == 'ok' else '' }}">4 터미널·SFTP</li>
+  <li class="{{ 'done' if last == 'ok' else ('now' if keys else '') }}">3 키 인증 점검</li>
+  <li class="{{ 'now' if keys else '' }}">4 터미널·파일</li>
 </ol>
 
 <div class="grid2">
@@ -19,17 +23,23 @@
   <header><h2>호스트 키</h2>{% if keys %}<span class="badge ok">등록됨 {{ keys|length }}</span>{% else %}<span class="badge warn">미등록</span>{% endif %}</header>
   <div class="pad">
   {% if scan %}
-    <p class="callout warn"><b>서버가 보낸 지문입니다. 아직 신뢰하지 않았습니다.</b><br>서버 관리자에게 받은 지문(서버에서 <code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>)과 한 글자씩 대조하세요.</p>
+    {% if scan.mine == 'match' %}
+      <p class="callout ok"><b>이 PC가 예전에 접속하며 저장한 키와 같습니다.</b><br>평소 쓰던 ssh가 이미 믿고 있던 서버입니다. 확인란을 선택해 등록하세요.</p>
+    {% elif scan.mine == 'differ' %}
+      <p class="callout bad"><b>이 PC의 예전 기록(~/.ssh/known_hosts)과 키가 다릅니다.</b><br>서버를 다시 설치했을 수도 있지만 다른 서버가 대신 응답하고 있을 수도 있습니다. 관리자에게 지문을 받아 대조하기 전에는 등록하지 마세요.</p>
+    {% else %}
+      <p class="callout warn"><b>처음 보는 서버입니다. 아직 신뢰하지 않았습니다.</b><br>서버 관리자에게 받은 지문과 한 글자씩 대조하세요. 관리자는 서버에서 <code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>로 확인할 수 있습니다.</p>
+    {% endif %}
     <table class="kv">{% for kind, fp in scan.prints %}<tr><th>{{ kind }}</th><td class="mono fp">{{ fp }}</td></tr>{% endfor %}</table>
     <form method="post" action="{{ url_for('trust', hid=h.id) }}" class="confirm">
       <input type="hidden" name="csrf" value="{{ csrf }}">
-      <label class="check"><input type="checkbox" name="confirm" value="yes" required> 위 지문이 서버 관리자가 알려 준 값과 같음을 확인했습니다.</label>
+      <label class="check"><input type="checkbox" name="confirm" value="yes" required> 위 지문이 이 서버의 것임을 확인했습니다.</label>
       <button class="primary">이 키를 신뢰하고 등록</button>
     </form>
     {{ cli(scan.command, '조회한 명령') }}
   {% elif keys %}
     <table class="kv">{% for kind, fp in keys %}<tr><th>{{ kind }}</th><td class="mono fp">{{ fp }}</td></tr>{% endfor %}</table>
-    <p class="hint">접속 때마다 이 키와 엄격히 대조합니다(StrictHostKeyChecking=yes). 서버를 재설치했다면 지운 뒤 다시 확인합니다.</p>
+    <p class="hint">접속할 때마다 이 키와 엄격히 대조합니다. 서버를 다시 설치했다면 지운 뒤 다시 확인합니다.</p>
     <form method="post" action="{{ url_for('forget', hid=h.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="ghost small danger" data-confirm="등록된 호스트 키를 지울까요?">키 지우기</button></form>
   {% else %}
     <p>처음 접속하기 전에 서버의 호스트 키 지문을 확인해 등록합니다. 확인 없이 자동으로 신뢰하지 않습니다.</p>
@@ -39,49 +49,82 @@
 </section>
 
 <section class="panel">
-  <header><h2>접속 점검</h2>{{ badge(last) }}</header>
+  <header><h2>키 인증 점검</h2>{{ badge(last) }}</header>
   <div class="pad">
   {% if checks %}
     {% set c = checks[0] %}
     <p class="callout {{ 'ok' if c.outcome == 'ok' else 'bad' }}"><b>{{ OUTCOMES[c.outcome][0] }}</b> · {{ '%.2f'|format(c.seconds) }}초<br>{{ OUTCOMES[c.outcome][1] }}</p>
+    {% if c.outcome == 'auth' %}<p class="callout">비밀번호로 접속하는 서버라면 <b>터미널 열기</b>에서 비밀번호를 입력해 바로 쓸 수 있습니다. 파일 전송까지 쓰려면 아래 <a href="#auth">서버에 키 설치</a>를 한 번 실행하세요.</p>{% endif %}
     {% if c.detail and c.outcome != 'ok' %}<pre class="log"><code>{{ c.detail[-600:] }}</code></pre>{% endif %}
     <table class="mini"><thead><tr><th>시각 (UTC)</th><th>결과</th><th class="num">초</th></tr></thead><tbody>
-      {% for c in checks %}<tr><td>{{ c.at[:19].replace('T',' ') }}</td><td>{{ badge(c.outcome) }}</td><td class="num">{{ '%.2f'|format(c.seconds) }}</td></tr>{% endfor %}
+      {% for c in checks[:5] %}<tr><td>{{ c.at[:19].replace('T',' ') }}</td><td>{{ badge(c.outcome) }}</td><td class="num">{{ '%.2f'|format(c.seconds) }}</td></tr>{% endfor %}
     </tbody></table>
-  {% else %}<p class="muted">아직 점검하지 않았습니다. 접속·인증 후 <code>true</code>만 실행해 종료합니다.</p>{% endif %}
+  {% else %}<p class="muted">비밀번호 없이 키로 로그인되는지 확인합니다. 접속·인증 후 <code>true</code>만 실행하고 끝냅니다. 파일 전송은 키 인증이 필요합니다.</p>{% endif %}
   {{ cli(check_cmd, '점검 명령') }}
   </div>
 </section>
 </div>
 
+<section class="panel" id="auth">
+  <header><h2>로그인 키</h2><small>비밀번호 없이 접속하고 파일을 전송하려면 키가 필요합니다</small></header>
+  <div class="pad authgrid">
+    <form method="post" action="{{ url_for('edit_host', hid=h.id) }}" class="stack">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="name" value="{{ h.name }}"><input type="hidden" name="note" value="{{ h.note }}">
+      <label class="field">이 대상에 쓸 키
+        <select name="key">
+          <option value="">기본 키 / 비밀번호</option>
+          {% for k in my_keys %}<option value="{{ k.path }}" {% if k.problem %}disabled{% endif %} {% if h.key == k.path %}selected{% endif %}>{{ k.name }} ({{ k.kind }}){% if k.problem %} — {{ k.problem }}{% endif %}</option>{% endfor %}
+        </select>
+      </label>
+      <div class="actions"><button>저장</button></div>
+    </form>
+    <div class="stack">
+      <p class="steplabel"><b>1</b> 키가 없다면 하나 만듭니다</p>
+      <form method="post" action="{{ url_for('new_key') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="hid" value="{{ h.id }}"><button>＋ 새 키 만들기 (ed25519)</button></form>
+      <p class="hint">~/.ssh/tac_ed25519 에 암호 없는 키를 만듭니다. 이 PC 계정이 키를 보호합니다.</p>
+    </div>
+    <div class="stack">
+      <p class="steplabel"><b>2</b> 서버에 공개 키를 넣습니다</p>
+      <form method="post" action="{{ url_for('shell', hid=h.id) }}" data-term-form><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="mode" value="copy-id"><button class="primary" {% if not pub or not keys %}disabled title="{{ '호스트 키를 먼저 등록하세요' if not keys else '키를 먼저 고르거나 만드세요' }}"{% endif %}>서버에 키 설치</button></form>
+      <p class="hint">터미널이 열리면 서버 계정의 비밀번호를 한 번 입력합니다. 비밀번호는 TAC에 저장되지 않습니다.</p>
+    </div>
+  </div>
+  <div class="pad tight">{{ cli(copy_cmd, '터미널에서 같은 작업') }}</div>
+</section>
+
 <section class="panel" id="terminal">
-  <header><h2>터미널 접속</h2><small>대화형 셸은 웹에 띄우지 않고 이 PC의 터미널에서 엽니다</small></header>
+  <header><h2>터미널 접속</h2><small>브라우저 안에서 바로 열거나 이 PC의 터미널 앱에서 엽니다</small></header>
   <div class="pad term">
     <pre class="console"><code>$ {{ terminal }}</code></pre>
     <div class="actions">
-      <button type="button" data-copy-text="{{ terminal }}">명령 복사</button>
-      <form method="post" action="{{ url_for('terminal', hid=h.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary" {% if not can_open or last != 'ok' %}disabled{% endif %} title="{{ '접속 점검 성공 후 사용' if last != 'ok' else ('그래픽 터미널이 없는 환경입니다' if not can_open else '') }}">터미널 창 열기</button></form>
+      <form method="post" action="{{ url_for('shell', hid=h.id) }}" data-term-form><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary" {% if not keys %}disabled{% endif %}>&gt;_ 브라우저 터미널</button></form>
+      <form method="post" action="{{ url_for('terminal', hid=h.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button {% if not can_open or not keys %}disabled{% endif %} title="{{ '그래픽 터미널이 없는 환경입니다' if not can_open else '' }}">터미널 앱으로 열기</button></form>
+      <button type="button" class="ghost" data-copy-text="{{ terminal }}">명령 복사</button>
     </div>
-    <p class="hint">TUI에서는 <code>./run.sh tui</code> → 대상 선택 → <kbd>t</kbd> 로 같은 명령을 실행합니다. 종료는 원격 셸에서 <code>exit</code>.</p>
+    <p class="hint">TUI에서는 <code>./run.sh tui</code> → 대상 선택 → <kbd>t</kbd>. 종료는 원격 셸에서 <code>exit</code>.</p>
   </div>
 </section>
 
 <section class="panel" id="transfer">
-  <header><h2>SFTP 전송</h2><small>중단돼도 받은 부분부터 이어 보내고 양쪽 SHA-256을 비교합니다</small></header>
-  <form class="pad form" method="post" action="{{ url_for('new_transfer', hid=h.id) }}">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <fieldset class="seg"><legend>방향</legend>
-      <label><input type="radio" name="direction" value="upload" checked> ↑ 이 PC → 원격</label>
-      <label><input type="radio" name="direction" value="download"> ↓ 원격 → 이 PC</label>
-    </fieldset>
-    <div class="row2">
-      <label data-for="upload">보낼 파일 (이 PC)<input name="local" placeholder="~/Documents/report.zip" autocomplete="off"></label>
-      <label>원격 파일 경로<input name="remote" required placeholder="upload/report.zip (원격 홈 기준) 또는 /tmp/report.zip" autocomplete="off"></label>
-    </div>
-    <p class="hint">받은 파일은 <span class="mono">{{ downloads }}</span>에 저장합니다.</p>
-    <label class="check"><input type="checkbox" name="overwrite" value="yes"> 같은 이름이 있으면 덮어쓰기</label>
-    <div class="actions"><button class="primary" {% if last != 'ok' %}disabled title="접속 점검 성공 후 사용"{% endif %}>전송 시작</button></div>
-  </form>
+  <header><h2>SFTP 전송</h2><div class="actions"><small>중단돼도 이어서 보내고 양쪽 SHA-256을 비교합니다</small><a class="button small primary" href="{{ url_for('files', hid=h.id) }}">⇅ 파일 탐색기 열기</a></div></header>
+  <details class="pad manual">
+    <summary>경로를 직접 입력해 전송</summary>
+    <form class="form flat" method="post" action="{{ url_for('new_transfer', hid=h.id) }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <fieldset class="seg"><legend>방향</legend>
+        <label><input type="radio" name="direction" value="upload" checked> ↑ 이 PC → 원격</label>
+        <label><input type="radio" name="direction" value="download"> ↓ 원격 → 이 PC</label>
+      </fieldset>
+      <div class="row2">
+        <label data-for="upload">보낼 파일 (이 PC)<input name="local" placeholder="~/Documents/report.zip" autocomplete="off"></label>
+        <label>원격 파일 경로<input name="remote" required placeholder="upload/report.zip (원격 홈 기준) 또는 /tmp/report.zip" autocomplete="off"></label>
+      </div>
+      <p class="hint">받은 파일은 <span class="mono">{{ downloads }}</span>에 저장합니다. 큰 파일은 이 방식이 복사본을 만들지 않아 빠릅니다.</p>
+      <label class="check"><input type="checkbox" name="overwrite" value="yes"> 같은 이름이 있으면 덮어쓰기</label>
+      <div class="actions"><button class="primary" {% if not keys %}disabled{% endif %}>전송 시작</button></div>
+    </form>
+  </details>
   {% if transfers %}<div class="table"><table>
     <thead><tr><th>방향</th><th>파일</th><th class="num">크기</th><th>상태</th><th class="num">시도</th><th></th></tr></thead>
     <tbody>{% for x in transfers %}<tr><td>{{ '↑ 업로드' if x.direction == 'upload' else '↓ 다운로드' }}</td><td class="mono small">{{ x.remote }}</td><td class="num">{{ size(x.size) }}</td><td>{{ state(x.state) }}</td><td class="num">{{ x.attempts }}</td><td class="end"><a class="button small" href="{{ url_for('transfer', tid=x.id) }}">상세</a></td></tr>{% endfor %}</tbody>

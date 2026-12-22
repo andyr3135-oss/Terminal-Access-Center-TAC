@@ -26,18 +26,102 @@
     };
     seg.addEventListener("change", sync); sync();
   });
+  const fmt = (n) => n == null ? "—" : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KiB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MiB` : `${(n / 1073741824).toFixed(2)} GiB`;
+  const eta = (sec) => sec == null || !isFinite(sec) ? "" : sec < 60 ? `${Math.ceil(sec)}초 남음` : sec < 3600 ? `${Math.floor(sec / 60)}분 ${Math.ceil(sec % 60)}초 남음` : `${Math.floor(sec / 3600)}시간 ${Math.floor((sec % 3600) / 60)}분 남음`;
+  const speed = (s) => s.speed ? ` · ${fmt(s.speed)}/s ${eta(s.left)}` : "";
+
+  // Terminal launch forms carry the window size so the remote shell starts at the right width.
+  document.querySelectorAll("form[data-term-form]").forEach((f) => f.addEventListener("submit", () => {
+    for (const [k, v] of [["cols", Math.max(60, Math.floor((innerWidth - (innerWidth > 900 ? 330 : 60)) / 8.5))], ["rows", Math.max(16, Math.floor((innerHeight - 290) / 17))]]) {
+      let i = f.querySelector(`input[name=${k}]`);
+      if (!i) { i = document.createElement("input"); i.type = "hidden"; i.name = k; f.append(i); }
+      i.value = v;
+    }
+  }));
+  // Remote file list: local times, hidden files, multi-select.
+  document.querySelectorAll("[data-mtime]").forEach((td) => {
+    const d = new Date(Number(td.dataset.mtime) * 1000);
+    td.textContent = isNaN(d) ? "" : d.toLocaleString("ko-KR", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  });
+  const getform = document.querySelector("[data-getform]");
+  if (getform) {
+    const table = getform.querySelector(".filetable");
+    const hidden = getform.querySelector("[data-show-hidden]");
+    const syncHidden = () => table.classList.toggle("showhidden", hidden.checked);
+    hidden.addEventListener("change", () => { localStorage.setItem("tac-hidden", hidden.checked ? "1" : ""); syncHidden(); });
+    hidden.checked = !!localStorage.getItem("tac-hidden"); syncHidden();
+    const boxes = () => [...getform.querySelectorAll("td.pick input[type=checkbox]")];
+    const many = getform.querySelector("[data-get-many]");
+    const sync = () => { const n = boxes().filter((b) => b.checked).length; many.disabled = !n; many.textContent = n ? `↓ 선택한 파일 ${n}개 받기` : "↓ 선택한 파일 받기"; };
+    getform.addEventListener("change", (e) => {
+      if (e.target.matches("[data-pick-all]")) boxes().forEach((b) => { if (b.closest("tr").offsetParent) b.checked = e.target.checked; });
+      sync();
+    });
+    getform.querySelectorAll("[data-one]").forEach((btn) => btn.addEventListener("click", () => boxes().forEach((b) => (b.checked = false))));
+    sync();
+  }
+  // Upload: drop or pick files, then send to TAC with a progress line.
+  const up = document.querySelector("[data-upload]");
+  if (up) {
+    const zone = up.closest("[data-drop]"), input = up.querySelector("[data-file]"), picked = up.querySelector("[data-picked]");
+    const go = () => {
+      if (!input.files.length) return;
+      const names = [...input.files].map((f) => f.name);
+      picked.textContent = `${names.length}개 · ${names.slice(0, 3).join(", ")}${names.length > 3 ? " …" : ""} · TAC로 넘기는 중`;
+      zone.classList.add("busy");
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", up.action);
+      xhr.setRequestHeader("X-Requested-With", "tac");
+      xhr.responseType = "json";
+      xhr.upload.onprogress = (e) => { if (e.lengthComputable) picked.textContent = `${names.length}개 · TAC로 넘기는 중 ${Math.floor((e.loaded * 100) / e.total)}%`; };
+      xhr.onload = () => { location.href = (xhr.response && xhr.response.next) || location.href; };
+      xhr.onerror = () => { zone.classList.remove("busy"); picked.textContent = "보내지 못했습니다. 다시 시도하세요."; };
+      xhr.send(new FormData(up));
+    };
+    input.addEventListener("change", go);
+    for (const ev of ["dragenter", "dragover"]) zone.addEventListener(ev, (e) => { e.preventDefault(); zone.classList.add("over"); });
+    for (const ev of ["dragleave", "drop"]) zone.addEventListener(ev, () => zone.classList.remove("over"));
+    zone.addEventListener("drop", (e) => { e.preventDefault(); if (e.dataTransfer.files.length) { input.files = e.dataTransfer.files; go(); } });
+  }
+  // Transfer list on the files page: live bars while anything is moving.
+  const active = document.querySelector("[data-active]");
+  if (active && active.querySelector("progress:not([hidden])")) {
+    const poll = async () => {
+      try {
+        const { items } = await (await fetch(active.dataset.active, { cache: "no-store" })).json();
+        const live = new Set(items.map((i) => String(i.id)));
+        let changed = false;
+        active.querySelectorAll("li[data-tid]").forEach((li) => {
+          const bar = li.querySelector("[data-bar]");
+          if (!bar.hidden && !live.has(li.dataset.tid)) changed = true;
+        });
+        for (const s of items) {
+          const li = active.querySelector(`li[data-tid="${s.id}"]`);
+          if (!li) { changed = true; continue; }
+          const bar = li.querySelector("[data-bar]");
+          bar.hidden = false; if (s.size) { bar.max = s.size; bar.value = s.done || 0; }
+          li.querySelector("[data-line]").textContent = `${fmt(s.done)} / ${fmt(s.size)}${speed(s)}`;
+          li.querySelector("[data-badge]").innerHTML = "";
+          const b = document.createElement("span"); b.className = "badge info"; b.textContent = s.label; li.querySelector("[data-badge]").append(b);
+        }
+        if (changed) return location.reload();
+      } catch { /* retry */ }
+      setTimeout(poll, 1500);
+    };
+    setTimeout(poll, 700);
+  }
+
   const box = document.querySelector("[data-transfer]");
   if (box && box.dataset.live === "yes") {
-    const fmt = (n) => n == null ? "—" : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KiB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MiB` : `${(n / 1073741824).toFixed(2)} GiB`;
     const tick = async () => {
       try {
         const s = await (await fetch(box.dataset.status, { cache: "no-store" })).json();
         const bar = box.querySelector("[data-bar]");
         if (s.size) { bar.max = s.size; bar.value = s.done || 0; }
         box.querySelector("[data-done]").textContent = fmt(s.done);
-        box.querySelector("[data-pct]").textContent = s.size ? `${Math.floor(((s.done || 0) * 100) / s.size)}%` : "";
+        box.querySelector("[data-pct]").textContent = (s.size ? `${Math.floor(((s.done || 0) * 100) / s.size)}%` : "") + speed(s);
         box.querySelector("[data-state]").textContent = s.label;
-        if (!s.running && s.state !== "running" && s.state !== "verifying") return location.reload();
+        if (!s.running && !["running", "verifying", "queued", "ready"].includes(s.state)) return location.reload();
       } catch { /* server restarting: try again */ }
       setTimeout(tick, 1000);
     };

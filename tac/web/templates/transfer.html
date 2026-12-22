@@ -5,7 +5,8 @@
 <div class="head">
   <div><h1>{{ '↑ 업로드' if t.direction == 'upload' else '↓ 다운로드' }} · {{ t.remote.split('/')[-1] }}</h1><p class="lead"><a href="{{ url_for('host', hid=t.host_id) }}">{{ t.host_name }}</a> · 시도 {{ t.attempts }}회</p></div>
   <div class="actions">
-    {% if running %}<form method="post" action="{{ url_for('transfer_action', tid=t.id, action='cancel') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">중단</button></form>{% endif %}
+    {% if t.state == 'verified' and t.direction == 'download' %}<a class="button primary" href="{{ url_for('transfer_file', tid=t.id) }}">↓ 브라우저로 저장</a>{% endif %}
+    {% if running or t.state == 'queued' %}<form method="post" action="{{ url_for('transfer_action', tid=t.id, action='cancel') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">중단</button></form>{% endif %}
     {% if t.state in ('interrupted','failed') and not running %}<form method="post" action="{{ url_for('transfer_action', tid=t.id, action='resume') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary">이어 보내기</button></form>{% endif %}
     {% if t.state in ('mismatch','verified') and not running %}<form method="post" action="{{ url_for('transfer_action', tid=t.id, action='verify') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button>다시 검증</button></form>{% endif %}
   </div>
@@ -17,7 +18,7 @@
   <li class="{{ 'now' if t.state == 'verifying' else ('done' if t.state in ('verified',) else ('bad' if t.state == 'mismatch' else '')) }}">3 SHA-256 검증</li>
   <li class="{{ 'done' if t.state == 'verified' else '' }}">4 완료</li>
 </ol>
-<section class="panel" data-transfer="{{ t.id }}" data-status="{{ url_for('transfer_status', tid=t.id) }}" data-live="{{ 'yes' if running or t.state in ('running','verifying') else 'no' }}">
+<section class="panel" data-transfer="{{ t.id }}" data-status="{{ url_for('transfer_status', tid=t.id) }}" data-live="{{ 'yes' if running or t.state in ('running','verifying','queued','ready') else 'no' }}">
   <header><h2>진행</h2><span data-state>{{ state(t.state) }}</span></header>
   <div class="pad">
     <progress class="bar" max="{{ t.size or 1 }}" value="{{ t.done or 0 }}" data-bar aria-label="전송 진행률"></progress>
