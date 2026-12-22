@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ko" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}TAC{% endblock %} · Terminal Access Center</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='tac.css') }}">
+<script src="{{ url_for('static', filename='tac.js') }}" defer></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="rail" aria-label="주 메뉴">
+    <a class="brand" href="{{ url_for('index') }}">
+      <span class="mark" aria-hidden="true">&gt;_</span>
+      <span><b>TAC</b><small>Terminal Access Center</small></span>
+    </a>
+    <nav>
+      <p class="group">원격 접속</p>
+      <a href="{{ url_for('index') }}" {% if nav in ('index','host','new_host') %}aria-current="page"{% endif %}><span class="i">▦</span>접속 대상</a>
+      <a href="{{ url_for('new_host') }}" class="sub" {% if nav == 'new_host' %}aria-current="page"{% endif %}><span class="i">＋</span>대상 등록</a>
+      <p class="group">파일 전송</p>
+      <a href="{{ url_for('transfers') }}" {% if nav in ('transfers','transfer') %}aria-current="page"{% endif %}><span class="i">⇅</span>SFTP 전송</a>
+      <p class="group">운영 기록</p>
+      <a href="{{ url_for('audit') }}" {% if nav == 'audit' %}aria-current="page"{% endif %}><span class="i">☰</span>감사 기록</a>
+    </nav>
+    <p class="foot"><span class="dot"></span>로컬 · 루프백</p>
+  </aside>
+  <main>
+    <header class="bar">
+      <nav class="path" aria-label="위치">{% block path %}<span>원격 접속</span>{% endblock %}</nav>
+      <button type="button" class="ghost" data-theme-toggle aria-label="테마 전환">◐ 테마</button>
+    </header>
+    <div class="page">
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% for kind, text in messages %}<p class="flash {{ kind }}" role="{{ 'alert' if kind == 'error' else 'status' }}">{{ text }}</p>{% endfor %}
+      {% endwith %}
+      {% block body %}{% endblock %}
+    </div>
+  </main>
+</div>
+</body>
+</html>

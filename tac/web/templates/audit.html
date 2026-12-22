@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}감사 기록{% endblock %}
+{% block path %}<span>운영 기록</span><b>감사 기록</b>{% endblock %}
+{% block body %}
+<div class="head"><div><h1>감사 기록</h1><p class="lead">TAC가 실행한 모든 명령과 결과입니다. 비밀번호와 키 내용은 기록하지 않습니다.</p></div></div>
+<section class="panel">
+  <header><h2>최근 {{ rows|length }}건</h2></header>
+  {% if rows %}<div class="table"><table class="audit">
+    <thead><tr><th>시각 (UTC)</th><th>작업</th><th>대상</th><th>명령</th><th>결과</th><th class="num">초</th></tr></thead>
+    <tbody>{% for a in rows %}<tr><td class="small">{{ a.at[:19].replace('T',' ') }}</td><td><b>{{ a.action }}</b></td><td>{{ a.target or '' }}</td><td class="mono small cmd">{{ a.command or '—' }}</td>
+    <td><span class="badge {{ 'ok' if a.outcome in ('ok','verified','launched') else ('warn' if a.outcome in ('interrupted','hostkey_unknown') else 'bad') }}">{{ OUTCOMES[a.outcome][0] if a.outcome in OUTCOMES else STATES.get(a.outcome, a.outcome) }}</span></td><td class="num">{{ '%.2f'|format(a.seconds) if a.seconds is not none else '' }}</td></tr>{% endfor %}</tbody>
+  </table></div>{% else %}<div class="empty"><p>기록이 없습니다.</p></div>{% endif %}
+</section>
+{% endblock %}

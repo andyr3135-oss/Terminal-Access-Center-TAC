@@ -1,0 +1,16 @@
+{% extends "base.html" %}{% from "macros.html" import state, size with context %}
+{% block title %}SFTP 전송{% endblock %}
+{% block path %}<span>파일 전송</span><b>SFTP 전송</b>{% endblock %}
+{% block body %}
+<div class="head"><div><h1>SFTP 전송</h1><p class="lead">전송은 대상 화면에서 시작합니다. 중단된 전송은 받은 부분부터 이어 보냅니다.</p></div></div>
+<section class="panel">
+  <header><h2>전송 이력</h2><small>{{ rows|length }}건</small></header>
+  {% if rows %}<div class="table"><table>
+    <thead><tr><th>#</th><th>대상</th><th>방향</th><th>원격 경로</th><th class="num">크기</th><th>상태</th><th class="num">시도</th><th>갱신 (UTC)</th><th></th></tr></thead>
+    <tbody>{% for x in rows %}<tr>
+      <td class="num">{{ x.id }}</td><td>{{ x.host_name }}</td><td>{{ '↑ 업로드' if x.direction == 'upload' else '↓ 다운로드' }}</td>
+      <td class="mono small">{{ x.remote }}</td><td class="num">{{ size(x.size) }}</td><td>{{ state(x.state) }}</td><td class="num">{{ x.attempts }}</td>
+      <td class="small">{{ x.updated[:19].replace('T',' ') }}</td><td class="end"><a class="button small" href="{{ url_for('transfer', tid=x.id) }}">상세</a></td></tr>{% endfor %}</tbody>
+  </table></div>{% else %}<div class="empty"><p>아직 전송이 없습니다. 접속 대상을 열고 <b>SFTP 전송</b>에서 시작하세요.</p></div>{% endif %}
+</section>
+{% endblock %}

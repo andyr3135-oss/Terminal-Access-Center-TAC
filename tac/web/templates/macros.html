@@ -1,0 +1,13 @@
+{% macro badge(outcome) -%}
+  {%- if outcome is none -%}<span class="badge muted">미점검</span>
+  {%- else -%}<span class="badge {{ 'ok' if outcome == 'ok' else ('warn' if outcome.startswith('hostkey_unknown') else 'bad') }}">{{ OUTCOMES.get(outcome, OUTCOMES['error'])[0] }}</span>{%- endif -%}
+{%- endmacro %}
+{% macro state(s) -%}
+  <span class="badge {{ {'verified':'ok','running':'info','verifying':'info','queued':'muted','interrupted':'warn'}.get(s,'bad') }}">{{ STATES[s] }}</span>
+{%- endmacro %}
+{% macro size(n) -%}
+  {%- if n is none -%}—{%- elif n < 1024 -%}{{ n }} B{%- elif n < 1048576 -%}{{ '%.1f'|format(n/1024) }} KiB{%- elif n < 1073741824 -%}{{ '%.1f'|format(n/1048576) }} MiB{%- else -%}{{ '%.2f'|format(n/1073741824) }} GiB{%- endif -%}
+{%- endmacro %}
+{% macro cli(command, label='터미널에서 같은 작업') -%}
+  <details class="cli"><summary>&gt;_ {{ label }}</summary><pre><code>{{ command }}</code></pre><button type="button" class="ghost small" data-copy>복사</button></details>
+{%- endmacro %}

@@ -1,0 +1,95 @@
+{% extends "base.html" %}{% from "macros.html" import badge, state, size, cli with context %}
+{% block title %}{{ h.name }}{% endblock %}
+{% block path %}<a href="{{ url_for('index') }}">접속 대상</a><b>{{ h.name }}</b>{% endblock %}
+{% block body %}
+{% set last = checks[0].outcome if checks else none %}
+<div class="head">
+  <div><h1>{{ h.name }}</h1><p class="lead mono">{{ t.label }}{% if h.key %} · {{ h.key.split('/')[-1] }}{% endif %}</p></div>
+  <form method="post" action="{{ url_for('check', hid=h.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary" {% if not keys %}disabled title="호스트 키를 먼저 등록하세요"{% endif %}>접속 점검</button></form>
+</div>
+<ol class="steps" aria-label="진행 단계">
+  <li class="done">1 대상 등록</li>
+  <li class="{{ 'done' if keys else 'now' }}">2 호스트 키 확인</li>
+  <li class="{{ 'done' if last == 'ok' else ('now' if keys else '') }}">3 접속 점검</li>
+  <li class="{{ 'now' if last == 'ok' else '' }}">4 터미널·SFTP</li>
+</ol>
+
+<div class="grid2">
+<section class="panel" id="hostkey">
+  <header><h2>호스트 키</h2>{% if keys %}<span class="badge ok">등록됨 {{ keys|length }}</span>{% else %}<span class="badge warn">미등록</span>{% endif %}</header>
+  <div class="pad">
+  {% if scan %}
+    <p class="callout warn"><b>서버가 보낸 지문입니다. 아직 신뢰하지 않았습니다.</b><br>서버 관리자에게 받은 지문(서버에서 <code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>)과 한 글자씩 대조하세요.</p>
+    <table class="kv">{% for kind, fp in scan.prints %}<tr><th>{{ kind }}</th><td class="mono fp">{{ fp }}</td></tr>{% endfor %}</table>
+    <form method="post" action="{{ url_for('trust', hid=h.id) }}" class="confirm">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label class="check"><input type="checkbox" name="confirm" value="yes" required> 위 지문이 서버 관리자가 알려 준 값과 같음을 확인했습니다.</label>
+      <button class="primary">이 키를 신뢰하고 등록</button>
+    </form>
+    {{ cli(scan.command, '조회한 명령') }}
+  {% elif keys %}
+    <table class="kv">{% for kind, fp in keys %}<tr><th>{{ kind }}</th><td class="mono fp">{{ fp }}</td></tr>{% endfor %}</table>
+    <p class="hint">접속 때마다 이 키와 엄격히 대조합니다(StrictHostKeyChecking=yes). 서버를 재설치했다면 지운 뒤 다시 확인합니다.</p>
+    <form method="post" action="{{ url_for('forget', hid=h.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="ghost small danger" data-confirm="등록된 호스트 키를 지울까요?">키 지우기</button></form>
+  {% else %}
+    <p>처음 접속하기 전에 서버의 호스트 키 지문을 확인해 등록합니다. 확인 없이 자동으로 신뢰하지 않습니다.</p>
+    <form method="post" action="{{ url_for('scan', hid=h.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary">호스트 키 조회</button></form>
+  {% endif %}
+  </div>
+</section>
+
+<section class="panel">
+  <header><h2>접속 점검</h2>{{ badge(last) }}</header>
+  <div class="pad">
+  {% if checks %}
+    {% set c = checks[0] %}
+    <p class="callout {{ 'ok' if c.outcome == 'ok' else 'bad' }}"><b>{{ OUTCOMES[c.outcome][0] }}</b> · {{ '%.2f'|format(c.seconds) }}초<br>{{ OUTCOMES[c.outcome][1] }}</p>
+    {% if c.detail and c.outcome != 'ok' %}<pre class="log"><code>{{ c.detail[-600:] }}</code></pre>{% endif %}
+    <table class="mini"><thead><tr><th>시각 (UTC)</th><th>결과</th><th class="num">초</th></tr></thead><tbody>
+      {% for c in checks %}<tr><td>{{ c.at[:19].replace('T',' ') }}</td><td>{{ badge(c.outcome) }}</td><td class="num">{{ '%.2f'|format(c.seconds) }}</td></tr>{% endfor %}
+    </tbody></table>
+  {% else %}<p class="muted">아직 점검하지 않았습니다. 접속·인증 후 <code>true</code>만 실행해 종료합니다.</p>{% endif %}
+  {{ cli(check_cmd, '점검 명령') }}
+  </div>
+</section>
+</div>
+
+<section class="panel" id="terminal">
+  <header><h2>터미널 접속</h2><small>대화형 셸은 웹에 띄우지 않고 이 PC의 터미널에서 엽니다</small></header>
+  <div class="pad term">
+    <pre class="console"><code>$ {{ terminal }}</code></pre>
+    <div class="actions">
+      <button type="button" data-copy-text="{{ terminal }}">명령 복사</button>
+      <form method="post" action="{{ url_for('terminal', hid=h.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary" {% if not can_open or last != 'ok' %}disabled{% endif %} title="{{ '접속 점검 성공 후 사용' if last != 'ok' else ('그래픽 터미널이 없는 환경입니다' if not can_open else '') }}">터미널 창 열기</button></form>
+    </div>
+    <p class="hint">TUI에서는 <code>./run.sh tui</code> → 대상 선택 → <kbd>t</kbd> 로 같은 명령을 실행합니다. 종료는 원격 셸에서 <code>exit</code>.</p>
+  </div>
+</section>
+
+<section class="panel" id="transfer">
+  <header><h2>SFTP 전송</h2><small>중단돼도 받은 부분부터 이어 보내고 양쪽 SHA-256을 비교합니다</small></header>
+  <form class="pad form" method="post" action="{{ url_for('new_transfer', hid=h.id) }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <fieldset class="seg"><legend>방향</legend>
+      <label><input type="radio" name="direction" value="upload" checked> ↑ 이 PC → 원격</label>
+      <label><input type="radio" name="direction" value="download"> ↓ 원격 → 이 PC</label>
+    </fieldset>
+    <div class="row2">
+      <label data-for="upload">보낼 파일 (이 PC)<input name="local" placeholder="~/Documents/report.zip" autocomplete="off"></label>
+      <label>원격 파일 경로<input name="remote" required placeholder="upload/report.zip (원격 홈 기준) 또는 /tmp/report.zip" autocomplete="off"></label>
+    </div>
+    <p class="hint">받은 파일은 <span class="mono">{{ downloads }}</span>에 저장합니다.</p>
+    <label class="check"><input type="checkbox" name="overwrite" value="yes"> 같은 이름이 있으면 덮어쓰기</label>
+    <div class="actions"><button class="primary" {% if last != 'ok' %}disabled title="접속 점검 성공 후 사용"{% endif %}>전송 시작</button></div>
+  </form>
+  {% if transfers %}<div class="table"><table>
+    <thead><tr><th>방향</th><th>파일</th><th class="num">크기</th><th>상태</th><th class="num">시도</th><th></th></tr></thead>
+    <tbody>{% for x in transfers %}<tr><td>{{ '↑ 업로드' if x.direction == 'upload' else '↓ 다운로드' }}</td><td class="mono small">{{ x.remote }}</td><td class="num">{{ size(x.size) }}</td><td>{{ state(x.state) }}</td><td class="num">{{ x.attempts }}</td><td class="end"><a class="button small" href="{{ url_for('transfer', tid=x.id) }}">상세</a></td></tr>{% endfor %}</tbody>
+  </table></div>{% endif %}
+</section>
+
+<section class="panel dangerzone">
+  <header><h2>대상 삭제</h2></header>
+  <form class="pad" method="post" action="{{ url_for('delete', hid=h.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><p class="muted">대상, 점검·전송 이력, 등록된 호스트 키를 지웁니다. 감사 기록은 남습니다.</p><button class="danger" data-confirm="{{ h.name }} 대상을 삭제할까요?">삭제</button></form>
+</section>
+{% endblock %}
