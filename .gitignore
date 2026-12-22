@@ -4,3 +4,4 @@ __pycache__/
 /artifacts/
 *.sqlite3
 known_hosts
+.venv

@@ -152,7 +152,7 @@ flowchart LR
 --------
 
 ```bash
-git clone <this repository> tac && cd tac
+git clone https://github.com/andyr3135-oss/Terminal-Access-Center-TAC.git tac && cd tac
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ./run.sh            # 웹 콘솔: 터미널에 표시되는 http://127.0.0.1:8780/enter/… 주소를 엽니다
 ./run.sh tui        # 터미널 화면
