@@ -13,6 +13,7 @@ import re
 import shlex
 import stat
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,14 +35,30 @@ class Target:
     port: int
     user: str
     key: str | None = None
+    jump: "Target | None" = None   # one hop: ssh -W through this host
 
     @property
     def label(self) -> str:
         return f"{self.user}@{self.host}:{self.port}"
 
     @property
-    def known_name(self) -> str:
+    def route(self) -> str:
+        return f"{self.label} · 경유 {self.jump.label}" if self.jump else self.label
+
+    @property
+    def plain_name(self) -> str:
+        """The name ssh itself would use in known_hosts."""
         return self.host if self.port == 22 else f"[{self.host}]:{self.port}"
+
+    @property
+    def known_name(self) -> str:
+        """Name of this target's entries in TAC's known_hosts. Behind a jump
+        host the address is often private (10.0.0.5) and may exist in several
+        networks, so the entry is keyed by the route instead."""
+        if not self.jump:
+            return self.plain_name
+        safe = lambda v: str(v).replace(":", "_")
+        return f"tac-via-{safe(self.jump.host)}-{self.jump.port}-{safe(self.host)}-{self.port}"
 
 
 def check_host(value: str) -> str:
@@ -114,7 +131,25 @@ def options(target: Target, known_hosts: Path, timeout: int = TIMEOUT, batch: bo
            "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"]
     if target.key:
         out += ["-o", "IdentitiesOnly=yes", "-i", target.key]
+    if target.jump:
+        out += ["-o", f"HostKeyAlias={target.known_name}", "-o", f"ProxyCommand={proxy_command(target, known_hosts)}"]
     return out
+
+
+def proxy_command(target: Target, known_hosts: Path) -> str:
+    """ssh -W through the jump host with the same strict options.
+
+    OpenSSH's own -J does not pass -o options or -i to the jump hop, so the
+    jump would be checked against ~/.ssh/known_hosts instead of TAC's file.
+    The hop runs in batch mode: the jump host must accept the key login.
+    """
+    jump = target.jump
+    if jump.jump:
+        raise Invalid("경유 호스트는 한 단계만 지원합니다.")
+    argv = ["ssh", *options(jump, known_hosts), "-p", str(jump.port), "-l", jump.user,
+            "-W", f"{_bracket(target.host)}:{target.port}", "--", jump.host]
+    # ssh runs ProxyCommand through /bin/sh and expands %-tokens first.
+    return shlex.join(argv).replace("%", "%%")
 
 
 def ssh_argv(target: Target, known_hosts: Path, remote: list[str] | None = None, batch=True, tty=False) -> list[str]:
@@ -228,10 +263,30 @@ def clean_env() -> dict:
 
 # ---- host keys -------------------------------------------------------------
 
-def scan(target: Target) -> tuple[list[str], Result]:
+def scan(target: Target, known_hosts: Path | None = None) -> tuple[list[str], Result]:
     """Return known_hosts lines offered by the server (not yet trusted)."""
+    if target.jump:
+        return scan_via_jump(target, known_hosts)
     res = run(keyscan_argv(target), timeout=12)
     lines = [l.strip() for l in res.stdout.splitlines() if l.strip() and not l.startswith("#")]
+    return lines, res
+
+
+def scan_via_jump(target: Target, known_hosts: Path) -> tuple[list[str], Result]:
+    """ssh-keyscan cannot use a jump host. Instead connect once through the
+    (already trusted) jump with authentication 'none' and let ssh write the
+    offered key into a scratch file; nothing reaches TAC's file until the
+    user confirms the fingerprint. The first -o value wins in ssh, so the
+    overrides come before the common options."""
+    with tempfile.TemporaryDirectory(prefix="tac-scan-") as d:
+        scratch = Path(d) / "known_hosts"
+        argv = ["ssh", "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={scratch}",
+                "-o", "HashKnownHosts=no", "-o", "PreferredAuthentications=none", "-o", "UpdateHostKeys=no",
+                *options(target, known_hosts, timeout=TIMEOUT), "-p", str(target.port),
+                "-l", target.user, "--", target.host, "true"]
+        res = run(argv, timeout=TIMEOUT * 2 + 10)
+        text = scratch.read_text() if scratch.exists() else ""
+    lines = [l.strip() for l in text.splitlines() if l.strip() and not l.startswith("#")]
     return lines, res
 
 

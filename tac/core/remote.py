@@ -174,7 +174,22 @@ def copy_id_argv(target: Target, known: Path, pub: str) -> list[str]:
     return ["ssh-copy-id", "-i", pub, "-p", str(target.port), "-F", "/dev/null",
             "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile=/dev/null",
             "-o", f"UserKnownHostsFile={known}", "-o", "PreferredAuthentications=password,keyboard-interactive",
-            "-o", "ConnectTimeout=8", f"{target.user}@{target.host}"]
+            "-o", "ConnectTimeout=8", *jump_options(target, known), f"{target.user}@{target.host}"]
+
+
+def safe_rel(rel: str) -> list[str]:
+    """Parts of a browser-supplied relative path, each checked like a name."""
+    from .transfer import UNSAFE
+    parts = [p for p in (rel or "").replace("\\", "/").split("/") if p]
+    if not parts or any(p in (".", "..") or UNSAFE.search(p) or len(p) > 255 for p in parts):
+        raise Invalid(f"올릴 수 없는 이름이 있습니다: {rel[:80]} (따옴표·역슬래시·* ? [ ] 불가)")
+    return parts
+
+
+def jump_options(target: Target, known: Path) -> list[str]:
+    if not target.jump:
+        return []
+    return ["-o", f"HostKeyAlias={target.known_name}", "-o", f"ProxyCommand={ssh.proxy_command(target, known)}"]
 
 
 def import_config(home: Path) -> list[dict]:
@@ -196,7 +211,7 @@ def import_config(home: Path) -> list[dict]:
             if key == "host":
                 for alias in val.split():
                     if not re.search(r"[*?!]", alias):
-                        cur = {"alias": alias, "host": alias, "user": None, "port": 22, "key": None}
+                        cur = {"alias": alias, "host": alias, "user": None, "port": 22, "key": None, "jump": None}
                         blocks.append(cur)
                         break
             continue
@@ -208,6 +223,8 @@ def import_config(home: Path) -> list[dict]:
             cur["user"] = val
         elif key == "port":
             cur["port"] = val
+        elif key == "proxyjump" and val.lower() != "none":
+            cur["jump"] = val
         elif key == "identityfile" and not cur["key"]:
             val = val.replace("%d", str(home))
             cur["key"] = str(home / val[2:]) if val.startswith("~/") else val
@@ -223,6 +240,14 @@ def import_config(home: Path) -> list[dict]:
             item["key_note"] = None
         except Invalid as e:
             item["key"], item["key_note"] = None, str(e)
+        # Only a single hop that names another Host block can be linked; a
+        # user@host or a chain is shown as a note instead.
+        item["jump"], item["jump_note"] = None, None
+        if b["jump"]:
+            if re.fullmatch(r"[A-Za-z0-9_.-]+", b["jump"]):
+                item["jump"] = b["jump"]
+            else:
+                item["jump_note"] = f"ProxyJump {b['jump']} 는 직접 연결할 수 없습니다. 등록 후 경유 호스트를 고르세요."
         out.append(item)
     return out
 
@@ -237,7 +262,7 @@ def local_known(home: Path, target: Target, scanned: list[str]) -> str:
     path = ssh_dir(home) / "known_hosts"
     if not path.exists():
         return "none"
-    res = ssh.run(["ssh-keygen", "-F", target.known_name, "-f", str(path)], timeout=5)
+    res = ssh.run(["ssh-keygen", "-F", target.plain_name, "-f", str(path)], timeout=5)
     mine = {tuple(l.split()[1:3]) for l in res.stdout.splitlines() if l and not l.startswith("#") and len(l.split()) >= 3}
     if not mine:
         return "none"

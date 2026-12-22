@@ -13,7 +13,6 @@ from textual.binding import Binding
 from textual.widgets import DataTable, Footer, Header, Static
 
 from tac.core import ssh
-from tac.core.ssh import Target
 from tac.core.store import Store
 from tac.web.app import data_dir
 
@@ -51,10 +50,10 @@ class TacApp(App):
         table = self.query_one(DataTable)
         table.clear()
         for h in self.store.hosts():
-            t = Target(h["host"], h["port"], h["user"], h["key"])
+            t = self.store.target(h)
             keys = "등록" if ssh.known(self.known, t) else "미등록"
             last = ssh.OUTCOMES[h["last_outcome"]][0] if h["last_outcome"] else "미점검"
-            table.add_row(h["name"], t.label, keys, last, key=str(h["id"]))
+            table.add_row(h["name"], t.route, keys, last, key=str(h["id"]))
         if not table.row_count:
             self.query_one("#result", Static).update("등록된 대상이 없습니다. ./run.sh 로 웹 콘솔을 열어 등록하세요.")
 
@@ -69,7 +68,7 @@ class TacApp(App):
         h = self.selected()
         if not h:
             return
-        t = Target(h["host"], h["port"], h["user"], h["key"])
+        t = self.store.target(h)
         res = ssh.check(t, self.known)
         self.store.add_check(h["id"], res.outcome, res.seconds, res.stderr)
         self.store.log("접속 점검(TUI)", h["name"], ssh.display(res.argv), res.outcome, res.seconds, res.stderr)
@@ -81,7 +80,7 @@ class TacApp(App):
         h = self.selected()
         if not h:
             return
-        t = Target(h["host"], h["port"], h["user"], h["key"])
+        t = self.store.target(h)
         if not ssh.known(self.known, t):
             self.query_one("#result", Static).update("호스트 키가 등록되지 않았습니다. 웹 콘솔에서 지문을 확인해 등록하세요.")
             return

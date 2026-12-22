@@ -52,7 +52,7 @@
     hidden.checked = !!localStorage.getItem("tac-hidden"); syncHidden();
     const boxes = () => [...getform.querySelectorAll("td.pick input[type=checkbox]")];
     const many = getform.querySelector("[data-get-many]");
-    const sync = () => { const n = boxes().filter((b) => b.checked).length; many.disabled = !n; many.textContent = n ? `↓ 선택한 파일 ${n}개 받기` : "↓ 선택한 파일 받기"; };
+    const sync = () => { const n = boxes().filter((b) => b.checked).length; many.disabled = !n; many.textContent = n ? `↓ 선택한 ${n}개 받기` : "↓ 선택한 항목 받기"; };
     getform.addEventListener("change", (e) => {
       if (e.target.matches("[data-pick-all]")) boxes().forEach((b) => { if (b.closest("tr").offsetParent) b.checked = e.target.checked; });
       sync();
@@ -60,28 +60,67 @@
     getform.querySelectorAll("[data-one]").forEach((btn) => btn.addEventListener("click", () => boxes().forEach((b) => (b.checked = false))));
     sync();
   }
-  // Upload: drop or pick files, then send to TAC with a progress line.
+  // Upload: drop or pick files or one folder, then send to TAC with a progress line.
   const up = document.querySelector("[data-upload]");
   if (up) {
     const zone = up.closest("[data-drop]"), input = up.querySelector("[data-file]"), picked = up.querySelector("[data-picked]");
+    const folderInput = up.querySelector("[data-folder]");
+    const send = (url, data, label) => {
+      picked.textContent = `${label} · TAC로 넘기는 중`;
+      zone.classList.add("busy");
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", url);
+      xhr.setRequestHeader("X-Requested-With", "tac");
+      xhr.responseType = "json";
+      xhr.upload.onprogress = (e) => { if (e.lengthComputable) picked.textContent = `${label} · TAC로 넘기는 중 ${Math.floor((e.loaded * 100) / e.total)}%`; };
+      xhr.onload = () => { location.href = (xhr.response && xhr.response.next) || location.href; };
+      xhr.onerror = () => { zone.classList.remove("busy"); picked.textContent = "보내지 못했습니다. 다시 시도하세요."; };
+      xhr.send(data);
+    };
     const go = () => {
       if (!input.files.length) return;
       const names = [...input.files].map((f) => f.name);
-      picked.textContent = `${names.length}개 · ${names.slice(0, 3).join(", ")}${names.length > 3 ? " …" : ""} · TAC로 넘기는 중`;
-      zone.classList.add("busy");
-      const xhr = new XMLHttpRequest();
-      xhr.open("POST", up.action);
-      xhr.setRequestHeader("X-Requested-With", "tac");
-      xhr.responseType = "json";
-      xhr.upload.onprogress = (e) => { if (e.lengthComputable) picked.textContent = `${names.length}개 · TAC로 넘기는 중 ${Math.floor((e.loaded * 100) / e.total)}%`; };
-      xhr.onload = () => { location.href = (xhr.response && xhr.response.next) || location.href; };
-      xhr.onerror = () => { zone.classList.remove("busy"); picked.textContent = "보내지 못했습니다. 다시 시도하세요."; };
-      xhr.send(new FormData(up));
+      send(up.action, new FormData(up), `${names.length}개 · ${names.slice(0, 3).join(", ")}${names.length > 3 ? " …" : ""}`);
+    };
+    // A folder: every file travels with its path inside the folder.
+    const sendFolder = (items) => {
+      if (!items.length) { picked.textContent = "빈 폴더는 올릴 수 없습니다."; return; }
+      const data = new FormData();
+      for (const field of ["csrf", "cwd"]) data.append(field, up.elements[field].value);
+      if (up.elements.overwrite.checked) data.append("overwrite", "yes");
+      let bytes = 0;
+      for (const [file, rel] of items) { data.append("file", file, file.name); data.append("rel", rel); bytes += file.size; }
+      send(folderInput.dataset.action, data, `폴더 ${items[0][1].split("/")[0]} · 파일 ${items.length}개 · ${fmt(bytes)}`);
     };
     input.addEventListener("change", go);
+    folderInput.addEventListener("change", () => sendFolder([...folderInput.files].map((f) => [f, f.webkitRelativePath])));
+    const readAll = (reader) => new Promise((done, fail) => {
+      const out = [];
+      const more = () => reader.readEntries((batch) => { if (!batch.length) return done(out); out.push(...batch); more(); }, fail);
+      more();
+    });
+    const walk = async (entry, prefix, out) => {
+      if (entry.isFile) {
+        out.push([await new Promise((ok, fail) => entry.file(ok, fail)), prefix + entry.name]);
+      } else if (entry.isDirectory) {
+        for (const child of await readAll(entry.createReader())) await walk(child, `${prefix}${entry.name}/`, out);
+      }
+    };
     for (const ev of ["dragenter", "dragover"]) zone.addEventListener(ev, (e) => { e.preventDefault(); zone.classList.add("over"); });
     for (const ev of ["dragleave", "drop"]) zone.addEventListener(ev, () => zone.classList.remove("over"));
-    zone.addEventListener("drop", (e) => { e.preventDefault(); if (e.dataTransfer.files.length) { input.files = e.dataTransfer.files; go(); } });
+    zone.addEventListener("drop", async (e) => {
+      e.preventDefault();
+      const entries = [...(e.dataTransfer.items || [])].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+      const dirs = entries.filter((x) => x.isDirectory);
+      if (dirs.length) {
+        if (dirs.length > 1 || entries.length > 1) { picked.textContent = "폴더는 한 번에 하나씩 끌어 놓으세요."; return; }
+        picked.textContent = "폴더를 읽는 중…";
+        const items = [];
+        try { await walk(dirs[0], "", items); } catch { picked.textContent = "폴더를 읽지 못했습니다."; return; }
+        return sendFolder(items);
+      }
+      if (e.dataTransfer.files.length) { input.files = e.dataTransfer.files; go(); }
+    });
   }
   // Transfer list on the files page: live bars while anything is moving.
   const active = document.querySelector("[data-active]");

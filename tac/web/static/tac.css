@@ -153,7 +153,8 @@ pre.console { background: var(--console); color: var(--console-text); border-rad
 .list a { display: grid; color: var(--text); }
 .list a small { font-size: 12.5px; }
 
-progress.bar { width: 100%; height: 12px; appearance: none; border: 0; border-radius: 999px; background: var(--raised); overflow: hidden; }
+/* The page header is also .bar: undo its padding, stickiness and blur here. */
+progress.bar { display: block; position: static; padding: 0; backdrop-filter: none; width: 100%; height: 12px; appearance: none; border: 0; border-radius: 999px; background: var(--raised); overflow: hidden; }
 progress.bar::-webkit-progress-bar { background: var(--raised); border-radius: 999px; }
 progress.bar::-webkit-progress-value { background: var(--primary); border-radius: 999px; transition: width 300ms; }
 progress.bar::-moz-progress-bar { background: var(--primary); }
@@ -197,6 +198,9 @@ button.big { min-height: 50px; padding: 0 22px; font-size: 15px; }
 .button.ghostb { border-color: transparent; background: transparent; }
 .button.disabled { opacity: 0.5; pointer-events: none; }
 .authgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+.routegrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 18px; align-items: start; }
+.route { color: var(--muted); margin: 2px 0 0; }
+.route a { color: inherit; }
 .stack { display: grid; gap: 8px; align-content: start; }
 .field { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
 .steplabel { margin: 0; font-weight: 600; }
@@ -241,7 +245,7 @@ details.manual > summary { cursor: pointer; font-weight: 600; color: var(--accen
 .list li { flex-wrap: wrap; }
 progress.bar.thin { height: 6px; flex-basis: 100%; }
 
-@media (max-width: 1100px) { .authgrid { grid-template-columns: 1fr; } }
+@media (max-width: 1100px) { .authgrid, .routegrid { grid-template-columns: 1fr; } }
 @media (max-width: 900px) {
   .quickform { grid-template-columns: 1fr; }
   .screen { height: calc(100vh - 300px); }

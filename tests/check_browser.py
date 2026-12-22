@@ -2,13 +2,15 @@
 
 python -m tests.check_browser [--out DIR]
 Env: TAC_LIVE_HOST/PORT/USER/KEY override the target. Uses a temporary home
-and data dir; on the target only ~/sample.bin and ~/tac-browser-sample.bin
-are written.
+and data dir; on the target only ~/sample.bin, ~/tac-browser-sample.bin and
+the folder ~/project are written.
 
 Flow: locked page → quick connect → host key confirmation → key check →
 closed-port classification → browser terminal (type, run, exit) → file
 browser upload with progress → interrupt and resume → SHA-256 verified →
-download back to the browser → every page at four sizes and two themes.
+download back to the browser → a target behind a jump host (the VM reaching
+its own port 22) → folder upload through the jump, verified per file →
+folder download as zip → every page at four sizes and two themes.
 """
 import argparse
 import os
@@ -57,6 +59,14 @@ def main():
     sample_dir.mkdir()
     sample = sample_dir / "sample.bin"
     sample.write_bytes(os.urandom(24 * 1024 * 1024))
+    project = sample_dir / "project"
+    (project / "docs/회의 기록").mkdir(parents=True)
+    (project / "src").mkdir()
+    (project / "README.md").write_text("# project\n")
+    (project / "docs/회의 기록/12월.txt").write_text("회의\n" * 200)
+    (project / "src/data.bin").write_bytes(os.urandom(3 * 1024 * 1024))
+    for i in range(8):
+        (project / f"src/part-{i}.txt").write_text(f"part {i}\n" * 100)
     token = secrets.token_urlsafe(16)
     app = create_app({"DATA_DIR": data, "HOME": home, "LAUNCH_TOKEN": token, "TERMINAL": False, "LIMIT_KBIT": 6000})
     srv = make_server("127.0.0.1", 0, app, threaded=True)
@@ -168,9 +178,53 @@ def main():
             assert got.read_bytes() == sample.read_bytes(), "downloaded bytes differ"
             p.screenshot(path=out / "files-done.png")
 
-            # 7) every page at four sizes and two themes, no horizontal overflow
+            # 7) a target behind a jump host: the VM reaches its own sshd on port 22
+            p.goto(base + "/")
+            p.fill("input[name=address]", f"{USER}@127.0.0.1:22")
+            p.select_option("select[name=key]", str(key))
+            p.select_option("select[name=jump_id]", label=f"경유 · {HOST}:{PORT}")
+            p.get_by_role("button", name="접속 준비 →").click()
+            expect(p.locator(".head .route")).to_contain_text(f"{HOST}:{PORT}")
+            expect(p.locator("#hostkey .fp").first).to_contain_text("SHA256:")
+            p.check("input[name=confirm]")
+            p.get_by_role("button", name="이 키를 신뢰하고 등록").click()
+            expect(p.locator("#hostkey .badge.ok")).to_be_visible()
+            p.get_by_role("button", name="접속 점검").click()
+            expect(p.locator(".flash")).to_contain_text("성공")
+            inner = p.url.split("#")[0]
+            expect(p.locator("#route select[name=jump_id]")).to_have_value(re.compile(r"\d+"))
+            p.screenshot(path=out / "jump.png", full_page=True)
+
+            # 8) folder upload through the jump: picked in the browser, verified per file
+            p.goto(inner + "/files")
+            p.check("[data-upload] input[name=overwrite]")
+            p.set_input_files("[data-folder]", str(project))
+            expect(p.locator(".flash.ok")).to_contain_text("폴더 project")
+            p.locator("[data-active] li").first.locator("a").first.click()
+            expect(p.locator(".steps li.done").last).to_contain_text("완료", timeout=240000)
+            expect(p.locator("[data-message]")).to_contain_text("파일 11개의 SHA-256이 모두 같습니다")
+            p.screenshot(path=out / "transfer-folder.png", full_page=True)
+            folder_transfer = p.url
+
+            # 9) the same folder back as a zip
+            p.goto(inner + "/files")
+            row = p.locator("tr").filter(has=p.locator(".fname.dir", has_text="project/"))
+            row.get_by_role("button", name="↓ 폴더 받기").click()
+            expect(p.locator(".flash.ok")).to_contain_text("받기 시작")
+            save = p.locator("[data-active] li").first.get_by_role("link", name="저장")
+            expect(save).to_be_visible(timeout=240000)
+            p.screenshot(path=out / "files-folder.png")
+            with p.expect_download() as dl:
+                save.click()
+            import zipfile
+            with zipfile.ZipFile(dl.value.path()) as z:
+                assert z.read("project/src/data.bin") == (project / "src/data.bin").read_bytes(), "zip bytes differ"
+                assert len([n for n in z.namelist() if not n.endswith("/")]) == 11, z.namelist()
+
+            # 10) every page at four sizes and two themes, no horizontal overflow
             pages = {"index": base + "/", "host": vm, "files": vm + "/files", "terminal": term,
-                     "transfer": transfer, "audit": base + "/audit", "new": base + "/hosts/new"}
+                     "transfer": transfer, "audit": base + "/audit", "new": base + "/hosts/new",
+                     "jump": inner, "folder": folder_transfer}
             for theme in ("light", "dark"):
                 p.evaluate(f"localStorage.setItem('tac-theme','{theme}')")
                 for w, h in SIZES:

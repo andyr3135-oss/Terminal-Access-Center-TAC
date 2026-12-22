@@ -3,7 +3,7 @@
 {% block path %}<a href="{{ url_for('index') }}">접속 대상</a><a href="{{ url_for('host', hid=h.id) }}">{{ h.name }}</a><b>파일</b>{% endblock %}
 {% block body %}
 <div class="head">
-  <div><h1>파일 탐색</h1><p class="lead mono">{{ h.user }}@{{ h.host }}{% if h.port != 22 %}:{{ h.port }}{% endif %}</p></div>
+  <div><h1>파일 탐색</h1><p class="lead mono">{{ h.user }}@{{ h.host }}{% if h.port != 22 %}:{{ h.port }}{% endif %}</p>{% if route %}<p class="small route">↪ {{ route }}</p>{% endif %}</div>
   <div class="actions">
     <form method="post" action="{{ url_for('shell', hid=h.id) }}" data-term-form><input type="hidden" name="csrf" value="{{ csrf }}"><button>&gt;_ 터미널</button></form>
     <a class="button" href="{{ url_for('transfers') }}">전송 기록</a>
@@ -22,9 +22,10 @@
     <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="cwd" value="{{ cwd }}">
     <div class="dropmsg">
       <b>↑ 이 폴더로 올리기</b>
-      <span class="muted">파일을 여기로 끌어 놓거나 선택하세요 · 여러 개 가능</span>
+      <span class="muted">파일이나 폴더를 여기로 끌어 놓거나 선택하세요 · 여러 개 가능</span>
     </div>
     <label class="button primary filebtn">파일 선택<input type="file" name="file" multiple data-file required></label>
+    <label class="button filebtn">폴더 선택<input type="file" webkitdirectory multiple data-folder data-action="{{ url_for('files_putdir', hid=h.id) }}"></label>
     <label class="check small"><input type="checkbox" name="overwrite" value="yes"> 같은 이름 덮어쓰기</label>
     <span class="small muted" data-picked></span>
     <button class="primary" data-upload-go hidden>올리기 시작</button>
@@ -44,25 +45,25 @@
   <form method="post" action="{{ url_for('files_get', hid=h.id) }}" data-getform>
     <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="cwd" value="{{ cwd }}">
     <div class="table filetable"><table>
-      <thead><tr><th class="pick"><input type="checkbox" data-pick-all aria-label="모든 파일 선택"></th><th>이름</th><th class="num">크기</th><th class="wide">수정 시각</th><th class="wide">권한</th><th></th></tr></thead>
+      <thead><tr><th class="pick"><input type="checkbox" data-pick-all aria-label="모든 항목 선택"></th><th>이름</th><th class="num">크기</th><th class="wide">수정 시각</th><th class="wide">권한</th><th></th></tr></thead>
       <tbody>
         {% if cwd != '/' %}<tr><td></td><td colspan="5"><a class="fname dir" href="{{ url_for('files', hid=h.id, path=parent) }}">↰ 상위 폴더</a></td></tr>{% endif %}
         {% for e in entries %}
         <tr class="{{ 'hidden' if e.name.startswith('.') else '' }}">
-          <td class="pick">{% if e.kind == 'file' and e.safe %}<input type="checkbox" name="name" value="{{ e.name }}" aria-label="{{ e.name }} 선택">{% endif %}</td>
+          <td class="pick">{% if (e.kind == 'file' or (e.kind == 'dir' and not e.link)) and e.safe %}<input type="checkbox" name="name" value="{{ e.name }}" aria-label="{{ e.name }} 선택">{% endif %}</td>
           <td>{% if e.kind == 'dir' %}<a class="fname dir" href="{{ url_for('files', hid=h.id, path=cwd.rstrip('/') ~ '/' ~ e.name) }}">▸ {{ e.name }}/</a>
               {% else %}<span class="fname {{ e.kind }}">{{ e.name }}</span>{% endif %}
               {% if e.link %}<small class="muted"> · 링크</small>{% endif %}</td>
           <td class="num">{{ size(e.size) if e.kind == 'file' else '' }}</td>
           <td class="small muted wide" data-mtime="{{ e.mtime|int }}"></td>
           <td class="mono small muted wide">{{ e.mode }}</td>
-          <td class="end">{% if e.kind == 'file' %}{% if e.safe %}<button class="small" name="name" value="{{ e.name }}" data-one>↓ 받기</button>{% else %}<small class="muted" title="따옴표·역슬래시·* ? [ ] 가 든 이름은 전송할 수 없습니다">전송 불가 이름</small>{% endif %}{% endif %}</td>
+          <td class="end">{% if e.kind == 'file' or (e.kind == 'dir' and not e.link) %}{% if e.safe %}<button class="small" name="name" value="{{ e.name }}" data-one>↓ {{ '폴더 받기' if e.kind == 'dir' else '받기' }}</button>{% else %}<small class="muted" title="따옴표·역슬래시·* ? [ ] 가 든 이름은 전송할 수 없습니다">전송 불가 이름</small>{% endif %}{% endif %}</td>
         </tr>
         {% else %}<tr><td></td><td colspan="5" class="muted">빈 폴더입니다.</td></tr>{% endfor %}
       </tbody>
     </table></div>
     <div class="pad actions filebar">
-      <button class="primary" data-get-many disabled>↓ 선택한 파일 받기</button>
+      <button class="primary" data-get-many disabled>↓ 선택한 항목 받기</button>
       <label class="check small"><input type="checkbox" name="overwrite" value="yes"> 이 PC에 같은 이름이 있으면 덮어쓰기</label>
       <label class="check small"><input type="checkbox" data-show-hidden> 숨김 파일 보기</label>
       {% if truncated %}<span class="badt small">항목이 많아 앞의 2000개만 보여 줍니다.</span>{% endif %}
@@ -74,7 +75,7 @@
 <section class="panel" data-active="{{ url_for('transfers_active') }}" data-transfer-base="{{ url_for('transfers') }}">
   <header><h2>이 대상의 전송</h2><a href="{{ url_for('transfers') }}">전체</a></header>
   {% if recent %}<ul class="list">{% for t in recent %}
-    <li data-tid="{{ t.id }}"><a href="{{ url_for('transfer', tid=t.id) }}"><span>{{ '↑' if t.direction == 'upload' else '↓' }} {{ t.remote.split('/')[-1] }}</span><small data-line>{{ size(t.size) }}</small></a>
+    <li data-tid="{{ t.id }}"><a href="{{ url_for('transfer', tid=t.id) }}"><span>{{ '↑' if t.direction == 'upload' else '↓' }} {{ t.remote.split('/')[-1] }}{{ '/' if t.kind == 'folder' }}</span><small data-line>{{ size(t.size) }}</small></a>
       <span class="actions">{% if t.state == 'verified' and t.direction == 'download' %}<a class="button small" href="{{ url_for('transfer_file', tid=t.id) }}">저장</a>{% endif %}<span data-badge>{{ state(t.state) }}</span></span>
       <progress class="bar thin" max="{{ t.size or 1 }}" value="{{ t.done or 0 }}" {% if t.state not in ('running','queued','ready','verifying') %}hidden{% endif %} data-bar></progress></li>
   {% endfor %}</ul>{% else %}<p class="muted pad">아직 전송이 없습니다. 파일을 올리거나 받으면 여기에서 진행률을 보여 줍니다.</p>{% endif %}

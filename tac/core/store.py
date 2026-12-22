@@ -16,7 +16,7 @@ SCHEMA = """
 create table if not exists hosts(
   id integer primary key, name text not null, host text not null, port integer not null,
   user text not null, key text, note text default '', created text not null,
-  unique(host, port, user));
+  jump_id integer references hosts(id));
 create table if not exists checks(
   id integer primary key, host_id integer not null references hosts(id) on delete cascade,
   at text not null, outcome text not null, seconds real, detail text);
@@ -25,7 +25,8 @@ create table if not exists transfers(
   direction text not null check(direction in ('upload','download')),
   local text not null, remote text not null, size integer, done integer default 0,
   state text not null, attempts integer default 0, local_sha text, remote_sha text,
-  created text not null, updated text not null, message text default '');
+  created text not null, updated text not null, message text default '',
+  resume integer default 0, kind text not null default 'file');
 create table if not exists audit(
   id integer primary key, at text not null, action text not null, target text,
   command text, outcome text, seconds real, detail text);
@@ -42,12 +43,41 @@ class Store:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         os.chmod(self.path.parent, 0o700)
         self.lock = threading.Lock()
-        with self.db() as db:
-            db.executescript(SCHEMA)
-            cols = {r[1] for r in db.execute("pragma table_info(transfers)")}
-            if "resume" not in cols:  # added in the second build
-                db.execute("alter table transfers add column resume integer default 0")
+        con = sqlite3.connect(self.path, timeout=10)
+        try:
+            self._migrate(con)
+        finally:
+            con.close()
         os.chmod(self.path, 0o600)
+
+    @staticmethod
+    def _migrate(con):
+        """Bring an older TAC database up to date, keeping every row."""
+        cols = {r[1] for r in con.execute("pragma table_info(hosts)")}
+        if cols and "jump_id" not in cols:
+            # Third build: the same address may sit behind different jump
+            # hosts, so (host, port, user) alone is no longer unique. SQLite
+            # cannot drop a constraint: rebuild the table with foreign keys
+            # off so checks and transfers keep pointing at the same ids.
+            con.execute("pragma foreign_keys=off")
+            with con:
+                con.execute("""create table hosts_new(
+                    id integer primary key, name text not null, host text not null, port integer not null,
+                    user text not null, key text, note text default '', created text not null,
+                    jump_id integer references hosts(id))""")
+                con.execute("insert into hosts_new(id,name,host,port,user,key,note,created) "
+                            "select id,name,host,port,user,key,note,created from hosts")
+                con.execute("drop table hosts")
+                con.execute("alter table hosts_new rename to hosts")
+            con.execute("pragma foreign_keys=on")
+        with con:
+            con.executescript(SCHEMA)
+            con.execute("create unique index if not exists hosts_route on hosts(host, port, user, coalesce(jump_id, 0))")
+            tcols = {r[1] for r in con.execute("pragma table_info(transfers)")}
+            if "resume" not in tcols:  # second build
+                con.execute("alter table transfers add column resume integer default 0")
+            if "kind" not in tcols:    # third build: folder transfers
+                con.execute("alter table transfers add column kind text not null default 'file'")
 
     def db(self):
         con = sqlite3.connect(self.path, timeout=10)
@@ -76,14 +106,39 @@ class Store:
 
     def add_host(self, **f) -> int:
         try:
-            return self.x("insert into hosts(name,host,port,user,key,note,created) values(?,?,?,?,?,?,?)",
-                          (f["name"], f["host"], f["port"], f["user"], f.get("key"), f.get("note", ""), now()))
+            return self.x("insert into hosts(name,host,port,user,key,note,created,jump_id) values(?,?,?,?,?,?,?,?)",
+                          (f["name"], f["host"], f["port"], f["user"], f.get("key"), f.get("note", ""), now(),
+                           f.get("jump_id")))
         except sqlite3.IntegrityError:
             from .ssh import Invalid
-            raise Invalid("같은 호스트·포트·사용자 조합이 이미 등록되어 있습니다.") from None
+            raise Invalid("같은 호스트·포트·사용자·경유 조합이 이미 등록되어 있습니다.") from None
+
+    def find_host(self, host, port, user, jump_id=None):
+        rows = self.q("select * from hosts where host=? and port=? and user=? and coalesce(jump_id,0)=?",
+                      (host, port, user, jump_id or 0))
+        return rows[0] if rows else None
+
+    def routed_through(self, hid: int):
+        """Hosts that use this one as their jump host."""
+        return self.q("select * from hosts where jump_id=? order by name", (hid,))
+
+    def jump_choices(self, exclude: int | None = None):
+        """Hosts that can serve as a jump: direct ones (one hop only)."""
+        return [h for h in self.q("select * from hosts where jump_id is null order by name") if h["id"] != exclude]
+
+    def target(self, h):
+        """Target for a host row, with its jump host resolved."""
+        from .ssh import Invalid, Target
+        jump = None
+        if h.get("jump_id"):
+            j = self.host(h["jump_id"])
+            if not j:
+                raise Invalid("경유 호스트가 삭제되었습니다. 대상 화면에서 경유를 다시 고르세요.")
+            jump = Target(j["host"], j["port"], j["user"], j["key"])
+        return Target(h["host"], h["port"], h["user"], h["key"], jump)
 
     def update_host(self, hid: int, **f):
-        allowed = {k: v for k, v in f.items() if k in ("name", "key", "note")}
+        allowed = {k: v for k, v in f.items() if k in ("name", "key", "note", "jump_id")}
         if allowed:
             cols = ",".join(f"{k}=?" for k in allowed)
             self.x(f"update hosts set {cols} where id=?", (*allowed.values(), hid))
@@ -101,9 +156,10 @@ class Store:
     # transfers
     def add_transfer(self, **f) -> int:
         t = now()
-        return self.x("""insert into transfers(host_id,direction,local,remote,size,state,created,updated)
-                         values(?,?,?,?,?,?,?,?)""",
-                      (f["host_id"], f["direction"], f["local"], f["remote"], f.get("size"), "ready", t, t))
+        return self.x("""insert into transfers(host_id,direction,local,remote,size,state,created,updated,kind)
+                         values(?,?,?,?,?,?,?,?,?)""",
+                      (f["host_id"], f["direction"], f["local"], f["remote"], f.get("size"), "ready", t, t,
+                       f.get("kind", "file")))
 
     def update_transfer(self, tid, **f):
         f["updated"] = now()

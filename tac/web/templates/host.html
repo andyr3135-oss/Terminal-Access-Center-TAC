@@ -4,7 +4,7 @@
 {% block body %}
 {% set last = checks[0].outcome if checks else none %}
 <div class="head">
-  <div><h1>{{ h.name }}</h1><p class="lead mono">{{ t.label }}{% if h.key %} · {{ h.key.split('/')[-1] }}{% endif %}</p></div>
+  <div><h1>{{ h.name }}</h1><p class="lead mono">{{ t.label }}{% if h.key %} · {{ h.key.split('/')[-1] }}{% endif %}</p>{% if jump %}<p class="small route">↪ <a href="{{ url_for('host', hid=jump.id) }}">{{ jump.name }}</a> 경유 ({{ jump.user }}@{{ jump.host }}:{{ jump.port }})</p>{% endif %}</div>
   <div class="actions">
     <form method="post" action="{{ url_for('shell', hid=h.id) }}" data-term-form><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary" {% if not keys %}disabled title="호스트 키를 먼저 등록하세요"{% endif %}>&gt;_ 터미널 열기</button></form>
     <a class="button {% if not keys %}disabled{% endif %}" href="{{ url_for('files', hid=h.id) }}" {% if not keys %}aria-disabled="true" tabindex="-1"{% endif %}>⇅ 파일 탐색</a>
@@ -18,6 +18,7 @@
   <li class="{{ 'now' if keys else '' }}">4 터미널·파일</li>
 </ol>
 
+{% if unready %}<p class="callout bad"><b>아직 이 경로로 접속할 수 없습니다.</b><br>{{ unready }} {% if jump %}<a href="{{ url_for('host', hid=jump.id) }}#hostkey">경유 호스트로 가기</a>{% endif %}</p>{% endif %}
 <div class="grid2">
 <section class="panel" id="hostkey">
   <header><h2>호스트 키</h2>{% if keys %}<span class="badge ok">등록됨 {{ keys|length }}</span>{% else %}<span class="badge warn">미등록</span>{% endif %}</header>
@@ -42,7 +43,7 @@
     <p class="hint">접속할 때마다 이 키와 엄격히 대조합니다. 서버를 다시 설치했다면 지운 뒤 다시 확인합니다.</p>
     <form method="post" action="{{ url_for('forget', hid=h.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="ghost small danger" data-confirm="등록된 호스트 키를 지울까요?">키 지우기</button></form>
   {% else %}
-    <p>처음 접속하기 전에 서버의 호스트 키 지문을 확인해 등록합니다. 확인 없이 자동으로 신뢰하지 않습니다.</p>
+    <p>처음 접속하기 전에 서버의 호스트 키 지문을 확인해 등록합니다. 확인 없이 자동으로 신뢰하지 않습니다.{% if jump %} 경유 호스트를 거쳐 서버가 보낸 키를 받아 옵니다.{% endif %}</p>
     <form method="post" action="{{ url_for('scan', hid=h.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary">호스트 키 조회</button></form>
   {% endif %}
   </div>
@@ -64,6 +65,30 @@
   </div>
 </section>
 </div>
+
+<section class="panel" id="route">
+  <header><h2>접속 경로</h2><small>{{ '경유 호스트를 거쳐 접속합니다' if jump else '직접 접속합니다' }}</small></header>
+  <div class="pad routegrid">
+    {% if routed %}
+      <p>이 대상은 경유 호스트(점프 호스트)로 쓰이고 있습니다: {% for r in routed %}<a href="{{ url_for('host', hid=r.id) }}">{{ r.name }}</a>{{ ', ' if not loop.last }}{% endfor %}</p>
+      <p class="hint">경유 호스트는 한 단계만 지원합니다. 이 대상을 지우려면 먼저 위 대상들의 경로를 바꾸세요.</p>
+    {% else %}
+    <form method="post" action="{{ url_for('edit_host', hid=h.id) }}" class="stack">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label class="field">경유 호스트
+        <select name="jump_id">
+          <option value="">없음 · 직접 접속</option>
+          {% for j in jumps %}<option value="{{ j.id }}" {% if h.jump_id == j.id %}selected{% endif %}>{{ j.name }} · {{ j.user }}@{{ j.host }}:{{ j.port }}</option>{% endfor %}
+        </select>
+      </label>
+      <div class="actions"><button {% if not jumps %}disabled title="먼저 점프 호스트를 대상으로 등록하세요"{% endif %}>경로 저장</button></div>
+    </form>
+    <div class="stack">
+      <p class="hint">내부망 서버처럼 바로 닿지 않는 대상은 등록된 점프 호스트를 거칩니다. 점프 구간도 TAC의 known_hosts로 엄격히 확인하며, 점프 호스트는 키로 로그인할 수 있어야 합니다. 경로를 바꾸면 이 대상의 호스트 키를 다시 확인합니다.</p>
+    </div>
+    {% endif %}
+  </div>
+</section>
 
 <section class="panel" id="auth">
   <header><h2>로그인 키</h2><small>비밀번호 없이 접속하고 파일을 전송하려면 키가 필요합니다</small></header>
@@ -117,17 +142,17 @@
         <label><input type="radio" name="direction" value="download"> ↓ 원격 → 이 PC</label>
       </fieldset>
       <div class="row2">
-        <label data-for="upload">보낼 파일 (이 PC)<input name="local" placeholder="~/Documents/report.zip" autocomplete="off"></label>
-        <label>원격 파일 경로<input name="remote" required placeholder="upload/report.zip (원격 홈 기준) 또는 /tmp/report.zip" autocomplete="off"></label>
+        <label data-for="upload">보낼 파일 또는 폴더 (이 PC)<input name="local" placeholder="~/Documents/report.zip 또는 ~/Pictures/2024" autocomplete="off"></label>
+        <label>원격 경로<input name="remote" required placeholder="upload/report.zip (원격 홈 기준) 또는 /srv/photos/2024" autocomplete="off"></label>
       </div>
-      <p class="hint">받은 파일은 <span class="mono">{{ downloads }}</span>에 저장합니다. 큰 파일은 이 방식이 복사본을 만들지 않아 빠릅니다.</p>
+      <p class="hint">폴더를 고르면 안의 파일을 모두 보내고 파일마다 SHA-256을 비교합니다. 받은 파일은 <span class="mono">{{ downloads }}</span>에 저장합니다. 큰 파일은 이 방식이 복사본을 만들지 않아 빠릅니다.</p>
       <label class="check"><input type="checkbox" name="overwrite" value="yes"> 같은 이름이 있으면 덮어쓰기</label>
       <div class="actions"><button class="primary" {% if not keys %}disabled{% endif %}>전송 시작</button></div>
     </form>
   </details>
   {% if transfers %}<div class="table"><table>
     <thead><tr><th>방향</th><th>파일</th><th class="num">크기</th><th>상태</th><th class="num">시도</th><th></th></tr></thead>
-    <tbody>{% for x in transfers %}<tr><td>{{ '↑ 업로드' if x.direction == 'upload' else '↓ 다운로드' }}</td><td class="mono small">{{ x.remote }}</td><td class="num">{{ size(x.size) }}</td><td>{{ state(x.state) }}</td><td class="num">{{ x.attempts }}</td><td class="end"><a class="button small" href="{{ url_for('transfer', tid=x.id) }}">상세</a></td></tr>{% endfor %}</tbody>
+    <tbody>{% for x in transfers %}<tr><td>{{ '↑ 업로드' if x.direction == 'upload' else '↓ 다운로드' }}{% if x.kind == 'folder' %} · 폴더{% endif %}</td><td class="mono small">{{ x.remote }}</td><td class="num">{{ size(x.size) }}</td><td>{{ state(x.state) }}</td><td class="num">{{ x.attempts }}</td><td class="end"><a class="button small" href="{{ url_for('transfer', tid=x.id) }}">상세</a></td></tr>{% endfor %}</tbody>
   </table></div>{% endif %}
 </section>
 

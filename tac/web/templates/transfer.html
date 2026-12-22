@@ -3,11 +3,12 @@
 {% block path %}<a href="{{ url_for('transfers') }}">SFTP 전송</a><b>#{{ t.id }}</b>{% endblock %}
 {% block body %}
 <div class="head">
-  <div><h1>{{ '↑ 업로드' if t.direction == 'upload' else '↓ 다운로드' }} · {{ t.remote.split('/')[-1] }}</h1><p class="lead"><a href="{{ url_for('host', hid=t.host_id) }}">{{ t.host_name }}</a> · 시도 {{ t.attempts }}회</p></div>
+  <div><h1>{{ '↑ 업로드' if t.direction == 'upload' else '↓ 다운로드' }} · {{ t.remote.split('/')[-1] }}{% if t.kind == 'folder' %}/ <small class="badge info">폴더</small>{% endif %}</h1><p class="lead"><a href="{{ url_for('host', hid=t.host_id) }}">{{ t.host_name }}</a> · 시도 {{ t.attempts }}회</p></div>
   <div class="actions">
-    {% if t.state == 'verified' and t.direction == 'download' %}<a class="button primary" href="{{ url_for('transfer_file', tid=t.id) }}">↓ 브라우저로 저장</a>{% endif %}
+    {% if t.state == 'verified' and t.direction == 'download' %}<a class="button primary" href="{{ url_for('transfer_file', tid=t.id) }}">↓ {{ 'zip으로 저장' if t.kind == 'folder' else '브라우저로 저장' }}</a>{% endif %}
     {% if running or t.state == 'queued' %}<form method="post" action="{{ url_for('transfer_action', tid=t.id, action='cancel') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">중단</button></form>{% endif %}
     {% if t.state in ('interrupted','failed') and not running %}<form method="post" action="{{ url_for('transfer_action', tid=t.id, action='resume') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary">이어 보내기</button></form>{% endif %}
+    {% if t.kind == 'folder' and t.state == 'mismatch' and not running %}<form method="post" action="{{ url_for('transfer_action', tid=t.id, action='resume') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary">전부 다시 보내기</button></form>{% endif %}
     {% if t.state in ('mismatch','verified') and not running %}<form method="post" action="{{ url_for('transfer_action', tid=t.id, action='verify') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button>다시 검증</button></form>{% endif %}
   </div>
 </div>
@@ -23,16 +24,17 @@
   <div class="pad">
     <progress class="bar" max="{{ t.size or 1 }}" value="{{ t.done or 0 }}" data-bar aria-label="전송 진행률"></progress>
     <p class="nums"><b data-done>{{ size(t.done) }}</b> / {{ size(t.size) }} <span class="muted" data-pct>{{ ((t.done or 0) * 100 // t.size) if t.size else 0 }}%</span></p>
-    {% if t.message %}<p class="callout {{ 'warn' if t.state == 'interrupted' else 'bad' }}" data-message>{{ t.message }}</p>{% endif %}
+    {% if t.message %}<p class="callout {{ 'ok' if t.state == 'verified' else ('warn' if t.state == 'interrupted' else ('' if t.state in ('running','ready','queued','verifying') else 'bad')) }}" data-message>{{ t.message }}</p>{% endif %}
     <table class="kv">
       <tr><th>이 PC</th><td class="mono small">{{ t.local }}</td></tr>
       <tr><th>원격</th><td class="mono small">{{ t.remote }}</td></tr>
-      <tr><th>로컬 SHA-256</th><td class="mono fp">{{ t.local_sha or '—' }}</td></tr>
-      <tr><th>원격 SHA-256</th><td class="mono fp">{{ t.remote_sha or '—' }}</td></tr>
+      <tr><th>{{ '로컬 목록 SHA-256' if t.kind == 'folder' else '로컬 SHA-256' }}</th><td class="mono fp">{{ t.local_sha or '—' }}</td></tr>
+      <tr><th>{{ '원격 목록 SHA-256' if t.kind == 'folder' else '원격 SHA-256' }}</th><td class="mono fp">{{ t.remote_sha or '—' }}</td></tr>
       <tr><th>판정</th><td>{% if t.state == 'verified' %}<b class="okt">두 값이 같습니다</b>{% elif t.state == 'mismatch' %}<b class="badt">두 값이 다릅니다</b>{% else %}—{% endif %}</td></tr>
     </table>
-    <details class="cli"><summary>&gt;_ 터미널에서 같은 확인</summary><pre><code>sha256sum {{ t.local }}
-ssh … {{ t.host_name }} sha256sum -- {{ t.remote }}</code></pre></details>
+    <details class="cli"><summary>&gt;_ 터미널에서 같은 확인</summary><pre><code>{% if t.kind == 'folder' %}cd {{ t.local }} && find . -type f -print0 | xargs -0 sha256sum | sort -k2
+ssh … {{ t.host_name }} 'cd {{ t.remote }} && find . -type f -print0 | xargs -0 sha256sum' | sort -k2{% else %}sha256sum {{ t.local }}
+ssh … {{ t.host_name }} sha256sum -- {{ t.remote }}{% endif %}</code></pre></details>
   </div>
 </section>
 {% endblock %}
