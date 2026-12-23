@@ -10,7 +10,7 @@ closed-port classification → browser terminal (type, run, exit) → file
 browser upload with progress → interrupt and resume → SHA-256 verified →
 download back to the browser → a target behind a jump host (the VM reaching
 its own port 22) → folder upload through the jump, verified per file →
-folder download as zip → every page at four sizes and two themes.
+folder download → every page at four sizes and two themes.
 """
 import argparse
 import os
@@ -87,12 +87,12 @@ def main():
             errors.clear()  # the locked page above answers 401 on purpose
             p.evaluate("localStorage.setItem('tac-theme','light')")
             p.reload()
-            expect(p.get_by_role("heading", name="어디에 접속할까요?")).to_be_visible()
+            expect(p.locator("input[name=start]")).to_be_visible()
             p.screenshot(path=out / "empty.png")
 
             def quick(address, with_key=True):
                 p.goto(base + "/")
-                p.fill("input[name=address]", address)
+                p.fill(".quickform input[name=address]", address)
                 if with_key:
                     p.select_option("select[name=key]", str(key))
                 p.get_by_role("button", name="접속 준비 →").click()
@@ -131,30 +131,54 @@ def main():
             p.screenshot(path=out / "terminal.png")
             p.keyboard.type("exit\n")
             expect(p.locator("[data-term-end]")).to_contain_text("정상 종료")
-            expect(p.get_by_role("button", name="다시 접속")).to_be_visible()
-            p.get_by_role("button", name="다시 접속").click()       # a fresh session for the page matrix
-            expect(p.locator(".xterm-rows")).to_contain_text("$", timeout=60000)
-            term = p.url
+            p.get_by_role("button", name="다시 접속 (Enter)").click()       # a fresh session for the page matrix
+            expect(p.locator("[data-term-state]")).to_have_text("연결됨")
+            expect(p.locator(".xterm-rows")).to_contain_text("다시 접속")
+            p.locator(".pane .screen").click()
+            p.keyboard.type("cd reports\n")
+            expect(p.locator(".pane header small")).to_have_text("~/reports")    # announced by Ubuntu's own prompt
+            p.keyboard.press("Control+Shift+S")
+            expect(p.locator("[data-side=remote] .fmpath input")).to_have_value(re.compile("/reports$"))
+            p.keyboard.press("Alt+Shift+W")
+            term = base + "/work"
+
+            left, right = p.locator("[data-side=local]"), p.locator("[data-side=remote]")
+            queue = p.locator("[data-active] li").first
+
+            def choose_overwrite(started):
+                """The name may be left from an earlier run on this VM."""
+                ask = p.locator("dialog.ask")
+                expect(ask.or_(started)).to_be_visible()
+                if ask.is_visible():
+                    ask.get_by_role("button", name="덮어쓰기").click()
+                expect(started).to_be_visible()
+
+            def goto_local(folder):
+                expect(left.locator("footer small")).to_contain_text("개")
+                left.locator(".fmpath input").fill(folder)
+                p.keyboard.press("Enter")
+                expect(left.locator("tr[data-name]").first).to_be_visible()
 
             # 4) file browser: pick a file → TAC → sftp with live progress
             p.goto(vm + "/files")
-            expect(p.locator(".crumbs [aria-current]")).to_have_text(USER)
+            expect(right.locator(".fmpath input")).to_have_value(re.compile(f"/{USER}$"))
+            goto_local("~/Documents")
             p.screenshot(path=out / "files.png")
-            p.check("[data-upload] input[name=overwrite]")
-            p.set_input_files("[data-file]", str(sample))
-            expect(p.locator(".flash.ok")).to_contain_text("올리기 시작")
-            bar = p.locator("[data-active] li").first.locator("[data-bar]")
+            left.locator("tr[data-name='sample.bin'] td.num").click()
+            left.get_by_role("button", name="서버로 올리기 →").click()
+            choose_overwrite(queue.get_by_role("button", name="중단"))
+            bar = queue.locator("[data-bar]")
             for _ in range(180):
                 if bar.is_visible() and bar.evaluate("e => e.value") > 4 * 1024 * 1024:
                     break
                 p.wait_for_timeout(500)
             else:
                 raise AssertionError("upload progress did not advance")
-            expect(p.locator("[data-active] li").first.locator("[data-line]")).to_contain_text("/s")
+            expect(queue.locator("[data-line]")).to_contain_text("/s")
             p.screenshot(path=out / "files-uploading.png")
 
             # 5) interrupt and resume the same upload, then verify
-            p.locator("[data-active] li").first.locator("a").first.click()
+            queue.locator("a").first.click()
             p.get_by_role("button", name="중단").click()
             expect(p.locator(".steps li.warn")).to_contain_text("중단")
             p.screenshot(path=out / "transfer-interrupted.png")
@@ -163,24 +187,21 @@ def main():
             expect(p.locator(".okt")).to_have_text("두 값이 같습니다")
             p.screenshot(path=out / "transfer-verified.png", full_page=True)
             transfer = p.url
-            assert not list((data / "uploads").rglob("*.bin")), "staged copy should be removed after verification"
 
             # 6) download it back and save through the browser
             p.goto(vm + "/files")
-            row = p.locator("tr").filter(has=p.locator(".fname", has_text=re.compile(r"^sample\.bin$")))
-            row.get_by_role("button", name="↓ 받기").click()
-            expect(p.locator(".flash.ok")).to_contain_text("받기 시작")
-            save = p.locator("[data-active] li").first.get_by_role("link", name="저장")
-            expect(save).to_be_visible(timeout=180000)
-            with p.expect_download() as dl:
-                save.click()
-            got = Path(dl.value.path())
+            goto_local("~/Documents/project")
+            right.locator("tr[data-name='sample.bin'] td.num").click()
+            right.get_by_role("button", name="← 이 PC로 받기").click()
+            got = sample_dir / "project/sample.bin"
+            expect(left.locator("tr[data-name='sample.bin']")).to_be_visible(timeout=180000)
             assert got.read_bytes() == sample.read_bytes(), "downloaded bytes differ"
+            got.unlink()
             p.screenshot(path=out / "files-done.png")
 
             # 7) a target behind a jump host: the VM reaches its own sshd on port 22
             p.goto(base + "/")
-            p.fill("input[name=address]", f"{USER}@127.0.0.1:22")
+            p.fill(".quickform input[name=address]", f"{USER}@127.0.0.1:22")
             p.select_option("select[name=key]", str(key))
             p.select_option("select[name=jump_id]", label=f"경유 · {HOST}:{PORT}")
             p.get_by_role("button", name="접속 준비 →").click()
@@ -197,10 +218,11 @@ def main():
 
             # 8) folder upload through the jump: picked in the browser, verified per file
             p.goto(inner + "/files")
-            p.check("[data-upload] input[name=overwrite]")
-            p.set_input_files("[data-folder]", str(project))
-            expect(p.locator(".flash.ok")).to_contain_text("폴더 project")
-            p.locator("[data-active] li").first.locator("a").first.click()
+            goto_local("~/Documents")
+            left.locator("tr[data-name='project'] td.num").click()
+            left.get_by_role("button", name="서버로 올리기 →").click()
+            choose_overwrite(queue.get_by_text("project/"))
+            queue.locator("a").first.click()
             expect(p.locator(".steps li.done").last).to_contain_text("완료", timeout=240000)
             expect(p.locator("[data-message]")).to_contain_text("파일 11개의 SHA-256이 모두 같습니다")
             p.screenshot(path=out / "transfer-folder.png", full_page=True)
@@ -208,22 +230,22 @@ def main():
 
             # 9) the same folder back as a zip
             p.goto(inner + "/files")
-            row = p.locator("tr").filter(has=p.locator(".fname.dir", has_text="project/"))
-            row.get_by_role("button", name="↓ 폴더 받기").click()
-            expect(p.locator(".flash.ok")).to_contain_text("받기 시작")
-            save = p.locator("[data-active] li").first.get_by_role("link", name="저장")
-            expect(save).to_be_visible(timeout=240000)
+            goto_local("~/Documents")
+            (home / "back").mkdir()
+            goto_local("~")
+            left.get_by_role("button", name="back/").click()
+            expect(left.locator(".fmpath input")).to_have_value("~/back")
+            right.locator("tr[data-name='project'] td.num").click()
+            right.get_by_role("button", name="← 이 PC로 받기").click()
+            expect(left.locator("tr[data-name='project']")).to_be_visible(timeout=240000)
+            expect(queue.locator("[data-badge]")).to_have_text("검증 완료", timeout=240000)
             p.screenshot(path=out / "files-folder.png")
-            with p.expect_download() as dl:
-                save.click()
-            import zipfile
-            with zipfile.ZipFile(dl.value.path()) as z:
-                assert z.read("project/src/data.bin") == (project / "src/data.bin").read_bytes(), "zip bytes differ"
-                assert len([n for n in z.namelist() if not n.endswith("/")]) == 11, z.namelist()
+            same = lambda root: {str(f.relative_to(root)): f.read_bytes() for f in root.rglob("*") if f.is_file()}
+            assert same(home / "back/project") == same(project), "folder bytes differ"
 
             # 10) every page at four sizes and two themes, no horizontal overflow
-            pages = {"index": base + "/", "host": vm, "files": vm + "/files", "terminal": term,
-                     "transfer": transfer, "audit": base + "/audit", "new": base + "/hosts/new",
+            pages = {"index": base + "/", "host": vm, "files": vm + "/files", "terminal": term, "settings": base + "/settings",
+                     "transfer": transfer, "audit": base + "/audit", "new": base + "/hosts/new", "import": base + "/hosts/import",
                      "jump": inner, "folder": folder_transfer}
             for theme in ("light", "dark"):
                 p.evaluate(f"localStorage.setItem('tac-theme','{theme}')")
@@ -233,9 +255,9 @@ def main():
                         p.goto(url)
                         expect(p.locator("html")).to_have_attribute("data-theme", theme)
                         if name == "terminal":
-                            expect(p.locator(".xterm-rows")).to_contain_text("$")
-                            assert p.evaluate("""(() => { const s = document.querySelector('.screen').getBoundingClientRect();
-                                const r = document.querySelector('.xterm-screen').getBoundingClientRect();
+                            expect(p.locator(".tabpanel:not([hidden]) .xterm-rows")).to_contain_text("$")
+                            assert p.evaluate("""(() => { const s = document.querySelector('.tabpanel:not([hidden]) .screen').getBoundingClientRect();
+                                const r = document.querySelector('.tabpanel:not([hidden]) .xterm-screen').getBoundingClientRect();
                                 return r.right <= s.right + 1; })()"""), ("terminal wider than its box", w)
                         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), (name, w, theme)
                         p.screenshot(path=out / f"{name}-{theme}-{w}x{h}.png")

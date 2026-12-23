@@ -16,7 +16,7 @@ SCHEMA = """
 create table if not exists hosts(
   id integer primary key, name text not null, host text not null, port integer not null,
   user text not null, key text, note text default '', created text not null,
-  jump_id integer references hosts(id));
+  jump_id integer references hosts(id), grp text not null default '', fav integer not null default 0, used text);
 create table if not exists checks(
   id integer primary key, host_id integer not null references hosts(id) on delete cascade,
   at text not null, outcome text not null, seconds real, detail text);
@@ -26,10 +26,11 @@ create table if not exists transfers(
   local text not null, remote text not null, size integer, done integer default 0,
   state text not null, attempts integer default 0, local_sha text, remote_sha text,
   created text not null, updated text not null, message text default '',
-  resume integer default 0, kind text not null default 'file');
+  resume integer default 0, kind text not null default 'file', part text, clobber integer not null default 0);
 create table if not exists audit(
   id integer primary key, at text not null, action text not null, target text,
   command text, outcome text, seconds real, detail text);
+create table if not exists settings(key text primary key, value text not null);
 """
 
 
@@ -73,6 +74,12 @@ class Store:
         with con:
             con.executescript(SCHEMA)
             con.execute("create unique index if not exists hosts_route on hosts(host, port, user, coalesce(jump_id, 0))")
+            # Fourth build: groups, favourites, last use, safe overwrite.
+            for table, name, kind in (("hosts", "grp", "text not null default ''"), ("hosts", "fav", "integer not null default 0"),
+                                      ("hosts", "used", "text"), ("transfers", "part", "text"),
+                                      ("transfers", "clobber", "integer not null default 0")):
+                if name not in {r[1] for r in con.execute(f"pragma table_info({table})")}:
+                    con.execute(f"alter table {table} add column {name} {kind}")
             tcols = {r[1] for r in con.execute("pragma table_info(transfers)")}
             if "resume" not in tcols:  # second build
                 con.execute("alter table transfers add column resume integer default 0")
@@ -106,9 +113,9 @@ class Store:
 
     def add_host(self, **f) -> int:
         try:
-            return self.x("insert into hosts(name,host,port,user,key,note,created,jump_id) values(?,?,?,?,?,?,?,?)",
+            return self.x("insert into hosts(name,host,port,user,key,note,created,jump_id,grp) values(?,?,?,?,?,?,?,?,?)",
                           (f["name"], f["host"], f["port"], f["user"], f.get("key"), f.get("note", ""), now(),
-                           f.get("jump_id")))
+                           f.get("jump_id"), f.get("grp", "")))
         except sqlite3.IntegrityError:
             from .ssh import Invalid
             raise Invalid("같은 호스트·포트·사용자·경유 조합이 이미 등록되어 있습니다.") from None
@@ -138,10 +145,29 @@ class Store:
         return Target(h["host"], h["port"], h["user"], h["key"], jump)
 
     def update_host(self, hid: int, **f):
-        allowed = {k: v for k, v in f.items() if k in ("name", "key", "note", "jump_id")}
+        allowed = {k: v for k, v in f.items() if k in ("name", "host", "port", "user", "key", "note", "jump_id", "grp", "fav")}
         if allowed:
             cols = ",".join(f"{k}=?" for k in allowed)
-            self.x(f"update hosts set {cols} where id=?", (*allowed.values(), hid))
+            try:
+                self.x(f"update hosts set {cols} where id=?", (*allowed.values(), hid))
+            except sqlite3.IntegrityError:
+                from .ssh import Invalid
+                raise Invalid("같은 호스트·포트·사용자·경유 조합이 이미 등록되어 있습니다.") from None
+
+    def touch_host(self, hid: int):
+        self.x("update hosts set used=? where id=?", (now(), hid))
+
+    def groups(self) -> list[str]:
+        return [r["grp"] for r in self.q("select distinct grp from hosts where grp<>'' order by grp")]
+
+    # settings: small JSON values
+    def setting(self, key: str, default=None):
+        rows = self.q("select value from settings where key=?", (key,))
+        return json.loads(rows[0]["value"]) if rows else default
+
+    def set_setting(self, key: str, value) -> None:
+        self.x("insert into settings(key,value) values(?,?) on conflict(key) do update set value=excluded.value",
+               (key, json.dumps(value, ensure_ascii=False)))
 
     def delete_host(self, hid: int):
         self.x("delete from hosts where id=?", (hid,))
@@ -156,15 +182,18 @@ class Store:
     # transfers
     def add_transfer(self, **f) -> int:
         t = now()
-        return self.x("""insert into transfers(host_id,direction,local,remote,size,state,created,updated,kind)
-                         values(?,?,?,?,?,?,?,?,?)""",
+        return self.x("""insert into transfers(host_id,direction,local,remote,size,state,created,updated,kind,part,clobber)
+                         values(?,?,?,?,?,?,?,?,?,?,?)""",
                       (f["host_id"], f["direction"], f["local"], f["remote"], f.get("size"), "ready", t, t,
-                       f.get("kind", "file")))
+                       f.get("kind", "file"), f.get("part"), 1 if f.get("clobber") else 0))
 
     def update_transfer(self, tid, **f):
         f["updated"] = now()
         cols = ",".join(f"{k}=?" for k in f)
         self.x(f"update transfers set {cols} where id=?", (*f.values(), tid))
+
+    def drop_transfer(self, tid):
+        self.x("delete from transfers where id=?", (tid,))
 
     def transfer(self, tid):
         rows = self.q("select t.*, h.name host_name from transfers t join hosts h on h.id=t.host_id where t.id=?", (tid,))

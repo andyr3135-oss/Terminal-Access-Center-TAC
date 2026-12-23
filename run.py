@@ -31,15 +31,15 @@ def install() -> int:
     apps = Path.home() / ".local/share/applications"
     apps.mkdir(parents=True, exist_ok=True)
     entry = apps / "tac.desktop"
-    entry.write_text("[Desktop Entry]\nType=Application\nName=TAC · Terminal Access Center\n"
+    entry.write_text("[Desktop Entry]\nType=Application\nName=PTAC · Terminal Access Center\n"
                      "Comment=SSH 원격 접속과 SFTP 파일 전송\n"
                      f"Exec={HERE / 'run.sh'}\nIcon=utilities-terminal\nTerminal=true\nCategories=Network;RemoteAccess;\n")
-    print(f"프로그램 메뉴에 ‘TAC’를 추가했습니다: {entry}")
+    print(f"프로그램 메뉴에 ‘PTAC’를 추가했습니다: {entry}")
     return 0
 
 
 def main():
-    parser = argparse.ArgumentParser(description="TAC · SSH 원격 접속과 SFTP 전송")
+    parser = argparse.ArgumentParser(description="PTAC · SSH 원격 접속과 SFTP 전송")
     parser.add_argument("mode", nargs="?", default="web", choices=["web", "tui", "install"])
     parser.add_argument("--port", type=int, default=int(os.environ.get("TAC_PORT", "8780")))
     parser.add_argument("--no-browser", action="store_true", help="브라우저를 자동으로 열지 않습니다")
@@ -56,7 +56,7 @@ def main():
     port = free_port(args.port)
     server = make_server("127.0.0.1", port, app, threaded=True)
     url = f"http://127.0.0.1:{port}/enter/{token}"
-    print("TAC 준비 완료 · 종료하려면 Ctrl+C", flush=True)
+    print("PTAC 준비 완료 · 종료하려면 Ctrl+C", flush=True)
     print(f"  {url}\n  (이 주소는 이 PC 전용 입장권입니다. 다른 사람과 공유하지 마세요.)", flush=True)
     if not args.no_browser and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         threading.Timer(0.6, lambda: webbrowser.open(url, new=2)).start()

@@ -1,0 +1,29 @@
+{% extends "base.html" %}{% from "icons.html" import ico %}
+{% block title %}작업 공간{% endblock %}
+{% block page_class %}workpage{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='vendor/xterm.css') }}">
+<link rel="preload" as="font" type="font/woff2" crossorigin href="{{ url_for('static', filename='vendor/fonts/JetBrainsMono-Regular.woff2') }}">
+{% for f in ('vendor/xterm.js', 'vendor/addon-fit.js', 'vendor/addon-search.js', 'files.js', 'work.js') %}<script src="{{ url_for('static', filename=f) }}" defer></script>
+{% endfor %}{% endblock %}
+{% block tools %}
+<div class="tools" role="toolbar" aria-label="터미널 도구">
+  <button type="button" class="wide" data-do="files" aria-label="이 서버의 파일" title="이 서버의 파일 (Ctrl+Shift+S)">SFTP</button><i></i>
+  <button type="button" class="iconb" data-do="right" aria-label="오른쪽으로 나누기" title="오른쪽으로 나누기 (Ctrl+Shift+E)"></button>
+  <button type="button" class="iconb" data-do="down" aria-label="아래로 나누기" title="아래로 나누기 (Ctrl+Shift+O)"></button>
+  <button type="button" class="iconb" data-do="again" aria-label="이 창에 다시 접속" title="다시 접속 (Ctrl+Shift+R)"></button>
+  <button type="button" class="iconb" data-do="find" aria-label="터미널에서 찾기" title="터미널에서 찾기 (Ctrl+Shift+F)"></button><i></i>
+  <button type="button" class="iconb" data-do="full" aria-label="전체 화면" title="전체 화면"></button>
+  <button type="button" class="iconb" data-do="help" aria-label="단축키" title="단축키"></button>
+</div>
+{% endblock %}
+{% block body %}
+<script type="application/json" data-work-state>{{ state|tojson }}</script>
+<section class="desk" data-work aria-label="작업 공간">
+  <div class="tabbar">
+    <div class="tabs" role="tablist" aria-label="열린 탭" data-tabs></div>
+    <button type="button" class="iconb" data-do="new" aria-label="새 탭" title="새 탭 (Alt+Shift+T)"></button>
+  </div>
+  <div class="stage" data-stage></div>
+</section>
+{% endblock %}
+{% block status %}<span class="pdot" data-s="dot"></span><span data-s="state"></span><span class="mono" data-s="addr"></span><span class="mono cut" data-s="cwd"></span><span class="push"></span><span data-s="count"></span><span class="mono" data-s="size"></span><button type="button" data-s="zoom" title="글자 크기 (Ctrl+휠) · 누르면 14px"></button><span>UTF-8</span>{% endblock %}

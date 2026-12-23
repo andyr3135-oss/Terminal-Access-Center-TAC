@@ -1,17 +1,13 @@
 {% extends "base.html" %}{% from "macros.html" import state, size with context %}
 {% block title %}전송 #{{ t.id }}{% endblock %}
-{% block path %}<a href="{{ url_for('transfers') }}">SFTP 전송</a><b>#{{ t.id }}</b>{% endblock %}
-{% block body %}
-<div class="head">
-  <div><h1>{{ '↑ 업로드' if t.direction == 'upload' else '↓ 다운로드' }} · {{ t.remote.split('/')[-1] }}{% if t.kind == 'folder' %}/ <small class="badge info">폴더</small>{% endif %}</h1><p class="lead"><a href="{{ url_for('host', hid=t.host_id) }}">{{ t.host_name }}</a> · 시도 {{ t.attempts }}회</p></div>
-  <div class="actions">
+{% block path %}<a href="{{ url_for('transfers') }}">전송</a><h1>{{ '↑ 업로드' if t.direction == 'upload' else '↓ 다운로드' }} · {{ t.remote.split('/')[-1] }}{% if t.kind == 'folder' %}/{% endif %}</h1>{% if t.kind == 'folder' %}<span class="badge info">폴더</span>{% endif %}<a class="addr" href="{{ url_for('host', hid=t.host_id) }}">{{ t.host_name }}</a><span class="muted">시도 {{ t.attempts }}회</span>{% endblock %}
+{% block actions %}
     {% if t.state == 'verified' and t.direction == 'download' %}<a class="button primary" href="{{ url_for('transfer_file', tid=t.id) }}">↓ {{ 'zip으로 저장' if t.kind == 'folder' else '브라우저로 저장' }}</a>{% endif %}
     {% if running or t.state == 'queued' %}<form method="post" action="{{ url_for('transfer_action', tid=t.id, action='cancel') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">중단</button></form>{% endif %}
     {% if t.state in ('interrupted','failed') and not running %}<form method="post" action="{{ url_for('transfer_action', tid=t.id, action='resume') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary">이어 보내기</button></form>{% endif %}
     {% if t.kind == 'folder' and t.state == 'mismatch' and not running %}<form method="post" action="{{ url_for('transfer_action', tid=t.id, action='resume') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary">전부 다시 보내기</button></form>{% endif %}
-    {% if t.state in ('mismatch','verified') and not running %}<form method="post" action="{{ url_for('transfer_action', tid=t.id, action='verify') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button>다시 검증</button></form>{% endif %}
-  </div>
-</div>
+    {% if t.state in ('mismatch','verified') and not running %}<form method="post" action="{{ url_for('transfer_action', tid=t.id, action='verify') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button>다시 검증</button></form>{% endif %}{% endblock %}
+{% block body %}
 <ol class="steps" aria-label="전송 단계">
   {% set order = ['running','interrupted','verifying','verified'] %}
   <li class="done">1 준비</li>

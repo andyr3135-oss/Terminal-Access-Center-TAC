@@ -20,7 +20,7 @@ from werkzeug.serving import make_server
 from tac.web.app import create_app
 
 SIZES = [(1920, 1080), (1440, 900), (1280, 720), (390, 844)]
-LOST = "TAC 서버에 연결하지 못했습니다"
+LOST = "PTAC 서버에 연결하지 못했습니다"
 ENDED = "로그인이 끝났습니다"
 
 
@@ -57,7 +57,7 @@ def main():
             b = pw.chromium.launch()
             p = b.new_context(viewport={"width": 1440, "height": 900}).new_page()
             reads = []
-            p.on("request", lambda r: reads.append(time.monotonic()) if "/read?" in r.url else None)
+            p.on("request", lambda r: reads.append(time.monotonic()) if "/term/poll" in r.url else None)
             p.goto(f"{base}/enter/{token}")
             page = f"{base}/transfers/{tid}"
             note = p.locator("[data-lost]")
@@ -100,24 +100,21 @@ def main():
             p.unroute("**/status")
             expect(note).to_be_hidden(timeout=8000)
 
-            # 4) the transfer list on a host's file page (only its script part)
+            # 4) the transfer list on a host's file page
             p.goto(page)
-            fragment = f"""<section data-active='/transfers/active'><p data-lost hidden></p><ul><li data-tid='{tid}'>
-                <small data-line></small><span data-badge></span><progress data-bar></progress></li></ul></section>"""
-            p.route("**/transfers", lambda r: r.fulfill(content_type="text/html", body=(
-                "<!doctype html><body>" + fragment + "<script src='/static/tac.js'></script>")))
-            p.goto(f"{base}/transfers")
+            p.goto(f"{base}/hosts/{hid}/files")
             expect(p.locator("[data-line]")).to_contain_text("390.6 KiB")
-            p.route("**/transfers/active", lambda r: r.abort())
-            expect(p.locator("[data-lost]")).to_contain_text(LOST, timeout=8000)
-            p.unroute("**/transfers/active")
-            p.unroute("**/transfers")
+            p.route("**/api/transfers?*", lambda r: r.abort())
+            expect(p.locator("[data-active] [data-lost]")).to_contain_text(LOST, timeout=8000)
+            expect(p.locator("[data-line]")).to_contain_text("390.6 KiB")
+            p.unroute("**/api/transfers?*")
+            expect(p.locator("[data-active] [data-lost]")).to_be_hidden(timeout=8000)
 
             # 5) a new run: the old login is over, polling again cannot help
             p.goto(page)
             p.wait_for_timeout(1200)
             t = p.context.new_page()
-            t.on("request", lambda r: reads.append(time.monotonic()) if "/read?" in r.url else None)
+            t.on("request", lambda r: reads.append(time.monotonic()) if "/term/poll" in r.url else None)
             t.goto(page)
             owner = p.context.request  # same cookies
             sid = open_terminal(app, terms, owner, base)
@@ -156,7 +153,7 @@ def open_terminal(app, terms, client, base):
     from flask.sessions import SecureCookieSessionInterface
     cookie = next(c["value"] for c in client.storage_state()["cookies"] if c["name"] == app.config["SESSION_COOKIE_NAME"])
     data = SecureCookieSessionInterface().get_signing_serializer(app).loads(cookie)
-    return terms.open(["sh", "-c", "echo ready; exec cat"], data["csrf"], "ops@demo").id
+    return terms.open(["sh", "-c", "echo ready; exec cat"], data["csrf"], "셸 · demo", hid=1).id
 
 
 if __name__ == "__main__":

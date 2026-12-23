@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}가져오기{% endblock %}
+{% block path %}<a href="{{ url_for('index') }}">접속 대상</a><h1>가져오기</h1>{% endblock %}
+{% block body %}
+<form class="panel" method="post" action="{{ url_for('import_files') }}" enctype="multipart/form-data" data-import>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <div class="pad uploadform">
+    <div class="dropmsg"><b>Xshell 세션(.xsh) · OpenSSH config</b></div>
+    <label class="button filebtn">파일 선택<input type="file" name="file" multiple data-import-files></label>
+    <label class="button filebtn">폴더 선택<input type="file" webkitdirectory multiple data-import-folder></label>
+    {% if source != '~/.ssh/config' %}<a class="button" href="{{ url_for('import_config') }}">~/.ssh/config 보기</a>{% endif %}
+  </div>
+</form>
+
+<form class="panel" method="post" action="{{ url_for('import_hosts') }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="token" value="{{ token }}">
+  <header><h2>미리보기</h2><small>{{ source }} · 접속 {{ rows|length }}개</small></header>
+  {% if rows %}
+  <div class="table"><table>
+    <thead><tr><th></th><th>이름</th><th>접속 정보</th><th>그룹</th><th>키</th><th>경유</th></tr></thead>
+    <tbody>{% for c in rows %}
+      <tr><td><input type="checkbox" name="pick" value="{{ c.i }}" aria-label="{{ c.name }} 가져오기" {% if not c.dup %}checked{% endif %}></td>
+      <td><b>{{ c.name }}</b>{% if c.dup %}<small class="block">이미 등록된 주소</small>{% elif c.same_name %}<small class="block">같은 이름의 대상이 있음</small>{% endif %}</td>
+      <td class="mono">{{ c.user }}@{{ c.host }}{% if c.port != 22 %}:{{ c.port }}{% endif %}</td>
+      <td class="small">{{ c.grp or '—' }}</td>
+      <td class="small">{% if c.key %}<span class="mono">{{ c.key.split('/')[-1] }}</span>{% elif c.key_note %}<span class="muted">{{ c.key_note }}</span>{% else %}<span class="muted">기본 키</span>{% endif %}</td>
+      <td class="small">{% if c.jump %}<span class="mono">↪ {{ c.jump }}</span>{% elif c.jump_note %}<span class="badt">{{ c.jump_note }}</span>{% else %}<span class="muted">직접</span>{% endif %}</td></tr>
+    {% endfor %}</tbody></table></div>
+  <div class="pad form">
+    <fieldset class="seg"><legend>이미 등록된 주소를 골랐을 때</legend>
+      <label><input type="radio" name="dup" value="skip" checked> 건너뛰기</label>
+      <label><input type="radio" name="dup" value="update"> 이름·그룹·키만 갱신</label></fieldset>
+    <div class="actions"><button class="primary">선택한 대상 가져오기</button></div>
+  </div>
+  {% else %}<div class="empty"><p>{{ '~/.ssh/config에서 가져올 접속을 찾지 못했습니다.' if source == '~/.ssh/config' else '고른 파일에서 가져올 접속을 찾지 못했습니다.' }}</p></div>{% endif %}
+</form>
+
+{% if left %}<section class="panel"><header><h2>가져오지 못한 파일</h2><small>{{ left|length }}개</small></header>
+  <ul class="list">{% for name, why in left[:50] %}<li><b>{{ name }}</b><span class="muted">{{ why }}</span></li>{% endfor %}</ul></section>{% endif %}
+{% endblock %}

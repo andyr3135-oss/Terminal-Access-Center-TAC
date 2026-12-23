@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}환경 설정{% endblock %}
+{% block path %}<h1>환경 설정</h1>{% endblock %}
+{% macro pick(key, label) %}<label>{{ label }}<select name="{{ key }}">{% for v, t in choices[key].items() %}<option value="{{ v }}" {% if p[key] == v %}selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>{% endmacro %}
+{% macro num(key, label, step=1) %}<label>{{ label }}<input name="{{ key }}" type="number" min="{{ ranges[key][0] }}" max="{{ ranges[key][1] }}" step="{{ step }}" value="{{ p[key] }}" required></label>{% endmacro %}
+{% macro flag(key, label) %}<label class="check"><input type="checkbox" name="{{ key }}" value="yes" {% if p[key] %}checked{% endif %}> {{ label }}</label>{% endmacro %}
+{% block body %}
+<form method="post" class="settings" data-sheet="환경 설정">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <div class="grid2">
+  <section class="panel"><header><h2>터미널 모양</h2></header><div class="pad form">
+    {{ pick('theme', '색') }}{{ pick('font', '글꼴') }}
+    <div class="row3 even">{{ num('size', '글자 크기') }}{{ num('line', '줄 간격', 0.05) }}{{ num('scrollback', '지난 화면 줄 수', 500) }}</div>
+    {{ flag('blink', '커서 깜박임') }}
+  </div></section>
+  <section class="panel"><header><h2>동작</h2></header><div class="pad form">
+    {{ pick('right', '터미널에서 오른쪽 클릭') }}{{ pick('restore', '작업 공간을 다시 열 때') }}
+    {{ flag('copy_select', '끌어서 선택하면 바로 복사') }}
+    {{ flag('paste_confirm', '여러 줄을 붙여넣기 전에 확인') }}
+  </div></section>
+  </div>
+  <div class="actions foot"><a class="button" href="{{ url_for('work') }}" data-cancel>닫기</a><button class="primary">저장</button></div>
+</form>
+{% endblock %}

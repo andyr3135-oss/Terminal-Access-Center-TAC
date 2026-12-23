@@ -7,6 +7,7 @@ after the user confirms the fingerprint that was shown.
 """
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import os
 import re
@@ -153,8 +154,43 @@ def proxy_command(target: Target, known_hosts: Path) -> str:
     return shlex.join(argv).replace("%", "%%")
 
 
-def ssh_argv(target: Target, known_hosts: Path, remote: list[str] | None = None, batch=True, tty=False) -> list[str]:
-    argv = ["ssh", *options(target, known_hosts, batch=batch), "-p", str(target.port)]
+MUX_SECONDS = 60
+
+
+def mux_path(target: Target, known_hosts: Path) -> Path:
+    """Socket of the shared connection for this route and key. The key is part
+    of the name: a login with another key never rides on an open connection."""
+    text = f"{target.route}|{target.key}|{target.jump.key if target.jump else ''}"
+    return Path(known_hosts).parent / "mux" / hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def mux_options(target: Target, known_hosts: Path) -> list[str]:
+    """Share one connection between short commands (lists, sizes, renames), so
+    only the first pays for key exchange and login. Terminals, sftp and access
+    checks keep connections of their own: a stalled transfer must not hold up
+    typing, and a check has to prove a real login."""
+    path = mux_path(target, known_hosts)
+    if len(str(path)) > 80:     # a unix socket path holds 107 bytes, ssh adds a suffix
+        return []
+    try:
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+    except OSError:
+        return []
+    return ["-o", "ControlMaster=auto", "-o", f"ControlPath={str(path).replace('%', '%%')}",
+            "-o", f"ControlPersist={MUX_SECONDS}"]
+
+
+def unmux(target: Target, known_hosts: Path) -> None:
+    """Close the shared connection: a changed key or route applies at once."""
+    path = mux_path(target, known_hosts)
+    if path.exists():
+        run(["ssh", "-F", "/dev/null", "-O", "exit", "-o", f"ControlPath={str(path).replace('%', '%%')}", "--", target.host], timeout=5)
+
+
+def ssh_argv(target: Target, known_hosts: Path, remote: list[str] | None = None, batch=True, tty=False,
+             mux=False) -> list[str]:
+    argv = ["ssh", *options(target, known_hosts, batch=batch), *(mux_options(target, known_hosts) if mux else []),
+            "-p", str(target.port)]
     if tty:
         argv.append("-t")
     argv += ["-l", target.user, "--", target.host]
@@ -188,7 +224,7 @@ def display(argv: list[str]) -> str:
 
 OUTCOMES = {
     "ok": ("성공", "접속과 인증에 성공했습니다."),
-    "hostkey_unknown": ("호스트 키 미등록", "이 대상의 호스트 키가 TAC에 등록되지 않았습니다. 지문을 확인하고 등록하세요."),
+    "hostkey_unknown": ("호스트 키 미등록", "이 대상의 호스트 키가 PTAC에 등록되지 않았습니다. 지문을 확인하고 등록하세요."),
     "hostkey_changed": ("호스트 키 변경", "서버가 보낸 키가 등록된 키와 다릅니다. 서버 재설치일 수도 있지만 중간자 공격일 수 있으니 관리자에게 새 지문을 확인하기 전에는 접속하지 마세요."),
     "auth": ("인증 실패", "서버에는 도달했지만 사용자 이름 또는 키가 맞지 않습니다. 키 경로와 서버의 authorized_keys를 확인하세요."),
     "refused": ("연결 거부", "호스트에는 도달했지만 해당 포트에서 SSH가 수신하지 않습니다. 포트 번호와 sshd 상태를 확인하세요."),
@@ -249,7 +285,7 @@ def run(argv: list[str], timeout: float, stdin: str | None = None, limit: int = 
                               env=clean_env(), check=False)
         code, out, err = done.returncode, done.stdout, done.stderr
     except subprocess.TimeoutExpired as e:
-        code, out, err = None, _text(e.stdout), _text(e.stderr) + "\n(TAC 제한 시간 초과)"
+        code, out, err = None, _text(e.stdout), _text(e.stderr) + "\n(PTAC 제한 시간 초과)"
     return Result(argv, code, out[:limit], err[:OUTPUT_LIMIT], round(time.monotonic() - start, 3), len(out) > limit)
 
 
@@ -309,6 +345,7 @@ def fingerprints(lines: list[str]) -> list[tuple[str, str]]:
 
 def trust(known_hosts: Path, target: Target, lines: list[str]) -> None:
     """Replace this target's entries with the confirmed lines."""
+    unmux(target, known_hosts)
     name = target.known_name
     valid = [l for l in lines if l.split()[0] == name]
     if not valid:
@@ -323,6 +360,7 @@ def trust(known_hosts: Path, target: Target, lines: list[str]) -> None:
 
 
 def forget(known_hosts: Path, target: Target) -> None:
+    unmux(target, known_hosts)
     if not known_hosts.exists():
         return
     name = target.known_name

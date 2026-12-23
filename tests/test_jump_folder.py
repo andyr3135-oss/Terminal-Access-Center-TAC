@@ -286,7 +286,6 @@ class Web(unittest.TestCase):
         with mock.patch.object(transfer, "remote_stat", return_value=None), \
                 mock.patch.object(Manager, "start", lambda self, tid, **k: started.append(tid)):
             r = self.c.post(f"/hosts/{self.jump}/files/putdir", content_type="multipart/form-data",
-                            headers={"X-Requested-With": "tac"},
                             data={"csrf": self.csrf, "cwd": "/srv", "rel": ["photos/a.txt", "photos/2024/b.txt"],
                                   "file": files})
         self.assertEqual(r.status_code, 200)
@@ -298,9 +297,9 @@ class Web(unittest.TestCase):
         before = set(self.manager.uploads().iterdir())
         for rel in ("photos/../../x", "a.txt", "photos/q\"x"):
             r = self.c.post(f"/hosts/{self.jump}/files/putdir", content_type="multipart/form-data",
-                            data={"csrf": self.csrf, "cwd": "/srv", "rel": [rel], "file": [(io.BytesIO(b"x"), "x")]},
-                            follow_redirects=True)
-            self.assertIn('class="flash error"', r.get_data(as_text=True), rel)
+                            data={"csrf": self.csrf, "cwd": "/srv", "rel": [rel], "file": [(io.BytesIO(b"x"), "x")]})
+            self.assertEqual(r.status_code, 400, rel)
+            self.assertTrue(r.get_json()["error"], rel)
         self.assertEqual(set(self.manager.uploads().iterdir()), before)
         self.assertEqual(self.store.transfers(), [])
 

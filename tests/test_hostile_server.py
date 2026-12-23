@@ -35,7 +35,8 @@ class Hostile(unittest.TestCase):
         lists = iter(["f\t3\tok.txt\0", second])
         with mock.patch.object(ssh, "run", lambda *a, **k: Result([], 0, next(lists), "", 0.0)), \
                 mock.patch.object(ssh, "sftp_argv", return_value=["false"]):
-            tid = self.m.create_folder_download(self.host, "/srv/x")
+            with mock.patch.object(transfer, "remote_stat", return_value=("dir", 0)):
+                tid = self.m.create(self.host, "download", "", "/srv/x")
             self.m.start(tid)
             end = time.monotonic() + 5
             while self.m.running(tid) and time.monotonic() < end:
@@ -55,7 +56,7 @@ class Hostile(unittest.TestCase):
             for kind in "fd":
                 row = self.folder_run(f"{kind}\t3\t{name}\0f\t3\tok.txt\0")
                 self.assertEqual(row["state"], "failed", name)
-        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["data"])
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["data", "mux"])
 
     def test_batch_line_refuses_quotes_and_breaks(self):
         for bad in ('a"b', "a\nb", "a\ufffd"):

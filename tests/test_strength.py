@@ -139,9 +139,10 @@ class Pty(unittest.TestCase):
     def collect(self, s, until, wait=5):
         pos, out, end = 0, b"", time.monotonic() + wait
         while time.monotonic() < end:
-            data, pos = s.read(pos, wait=0.5)
+            data, pos, ended = s.since(pos)
+            time.sleep(0.02)
             out += data
-            if until in out or s.closed:
+            if until in out or ended:
                 break
         return out, pos
 
@@ -155,7 +156,7 @@ class Pty(unittest.TestCase):
             time.sleep(0.05)
         self.assertIn(b"got:hello", out + more)
         self.assertEqual((s.code, s.outcome), (4, "remote_exit"))
-        again, _ = s.read(0, wait=0)
+        again, _, _ = s.since(0)
         self.assertTrue(again.startswith(b"ready>"))     # reload resumes from offset 0
 
     def test_ssh_failure_is_classified(self):
@@ -239,12 +240,18 @@ class Web(unittest.TestCase):
         terms = self.app.extensions["tac"]["terms"]
         mine = terms.open(["sleep", "30"], self.csrf, "셸 · lab")
         other = terms.open(["sleep", "30"], "someone-else", "셸 · lab")
-        page = self.c.get(f"/term/{mine.id}")
+        self.assertEqual(self.c.get(f"/term/{mine.id}").location, f"/work?open={mine.id}")
+        self.assertEqual(self.c.get(f"/term/{other.id}").status_code, 404)
+        page = self.c.get("/work")
+        self.assertIn(mine.id, page.get_data(as_text=True))
+        self.assertNotIn(other.id, page.get_data(as_text=True))
         self.assertEqual(page.status_code, 200)
         self.assertIn("'unsafe-inline'", page.headers["Content-Security-Policy"])
         self.assertIn("script-src 'self';", page.headers["Content-Security-Policy"])
         self.assertNotIn("unsafe-inline", self.c.get("/").headers["Content-Security-Policy"])
-        self.assertEqual(self.c.get(f"/term/{other.id}/read?wait=0").status_code, 404)
+        got = self.c.post("/term/poll", json={"wants": {other.id: 0}, "wait": 0}, headers={"X-CSRF": self.csrf}).get_json()
+        self.assertEqual(got, {"items": {}, "gone": [other.id]})
+        self.assertEqual(self.c.post(f"/term/{other.id}/close", json={}, headers={"X-CSRF": self.csrf}).status_code, 404)
         self.assertEqual(self.c.post(f"/term/{mine.id}/write", json={"data": ""}).status_code, 400)   # no CSRF
         ok = self.c.post(f"/term/{mine.id}/write", json={"data": base64.b64encode(b"x").decode()}, headers={"X-CSRF": self.csrf})
         self.assertEqual(ok.status_code, 200)
@@ -254,22 +261,20 @@ class Web(unittest.TestCase):
 
     def test_term_api_locked_without_session(self):
         fresh = self.app.test_client()
-        r = fresh.get("/term/abc/read")
-        self.assertEqual((r.status_code, r.get_json()), (401, {"error": "locked"}))
+        for r in (fresh.post("/term/poll", json={}), fresh.get("/api/hosts"), fresh.get("/api/local")):
+            self.assertEqual((r.status_code, r.get_json()), (401, {"error": "locked"}))
 
     def test_upload_rejects_unsafe_names_and_cleans_up(self):
-        data = {"csrf": self.csrf, "cwd": "/home/ops", "file": [(io.BytesIO(b"x"), "bad*name.txt")]}
-        r = self.c.post(f"/hosts/{self.hid}/files/put", data=data, content_type="multipart/form-data", follow_redirects=True)
-        self.assertIn("보낼 수 없습니다", r.get_data(as_text=True))
-        with mock.patch("tac.core.transfer.remote_size", return_value=5):   # remote file exists, no overwrite
-            data = {"csrf": self.csrf, "cwd": "/home/ops", "file": [(io.BytesIO(b"x"), "ok.txt")]}
-            r = self.c.post(f"/hosts/{self.hid}/files/put", data=data, content_type="multipart/form-data", follow_redirects=True)
-        self.assertIn("덮어쓰기", r.get_data(as_text=True))
-        data = {"csrf": self.csrf, "cwd": "/home/ops", "file": [(io.BytesIO(b"x"), "ok.txt")]}
-        r = self.c.post(f"/hosts/{self.hid}/files/put", data=data, content_type="multipart/form-data", follow_redirects=True)
-        page = r.get_data(as_text=True)
-        self.assertIn("연결 거부", page)                 # closed port: refused before any transfer exists
-        self.assertNotIn("올리기 시작했습니다", page)
+        def put(name):
+            data = {"csrf": self.csrf, "cwd": "/home/ops", "file": [(io.BytesIO(b"x"), name)]}
+            return self.c.post(f"/hosts/{self.hid}/files/put", data=data, content_type="multipart/form-data").get_json()["items"][0]
+        self.assertIn("보낼 수 없습니다", put("bad*name.txt")["error"])
+        with mock.patch("tac.core.transfer.remote_stat", return_value=("file", 5)):   # the name is taken, no choice made
+            got = put("ok.txt")
+        self.assertTrue(got["taken"])
+        got = put("ok.txt")
+        self.assertIn("연결 거부", got["error"])          # closed port: refused before any transfer exists
+        self.assertNotIn("tid", got)
         self.assertEqual(self.app.extensions["tac"]["store"].transfers(), [])
         self.assertEqual(list((self.dir / "data" / "uploads").rglob("*")), [])
 

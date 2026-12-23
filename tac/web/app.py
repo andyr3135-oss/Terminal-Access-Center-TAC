@@ -11,22 +11,24 @@ import hmac
 import os
 import secrets
 import shutil
-import sqlite3
 import subprocess
 import tempfile
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 from flask import Flask, abort, flash, jsonify, redirect, render_template, request, send_file, session, url_for
 
-from tac.core import remote, ssh
+from tac.core import prefs, remote, sessions, ssh
 from tac.core.ssh import Invalid, Target
 from tac.core.store import Store
 from tac.core.terminal import Terminals
-from tac.core.transfer import STATES, UNSAFE, Manager
+from tac.core.transfer import STATES, Manager
+from tac.web import api
 
 PENDING_LIMIT = 8
 UPLOAD_LIMIT = 4 << 30      # one browser upload request, bytes
+IMPORT_LIMIT = 8 << 20      # session files to import, bytes
 
 
 def data_dir() -> Path:
@@ -92,13 +94,16 @@ def create_app(config: dict | None = None) -> Flask:
         if request.endpoint in ("static", "enter"):
             return
         if not session.get("in"):
-            if request.path.startswith("/term/") and request.endpoint != "term_page":
+            if request.path.startswith(("/term/", "/api/")) and request.endpoint != "term_page":
                 return jsonify(error="locked"), 401
             return render_template("locked.html"), 401
         if request.endpoint in ("files_put", "files_putdir"):
             request.max_content_length = UPLOAD_LIMIT
             # A folder sends a file part and a path field per file.
             request.max_form_parts = 2 * 5000 + 20
+        if request.endpoint == "import_files":
+            request.max_content_length = IMPORT_LIMIT
+            request.max_form_parts = 2 * sessions.FILES + 20
         if request.method == "POST":
             sent = request.form.get("csrf") or request.headers.get("X-CSRF", "")
             if not hmac.compare_digest(sent, session.get("csrf", "")):
@@ -108,10 +113,11 @@ def create_app(config: dict | None = None) -> Flask:
     def headers(res):
         # xterm.js writes its measured cell sizes into <style> elements, so the
         # terminal page alone allows inline styles. Scripts stay 'self' only.
-        style = "'self' 'unsafe-inline'" if request.endpoint == "term_page" else "'self'"
+        style = "'self' 'unsafe-inline'" if request.endpoint == "work" else "'self'"
         res.headers.update({
             "Content-Security-Policy": f"default-src 'self'; script-src 'self'; style-src {style}; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
-            "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store"})
+            "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+            "Cache-Control": "private, max-age=604800" if request.path.startswith("/static/vendor/fonts/") else "no-store"})
         return res
 
     @app.get("/enter/<token>")
@@ -120,13 +126,14 @@ def create_app(config: dict | None = None) -> Flask:
             abort(403)
         session.clear()
         session.update({"in": True, "csrf": secrets.token_urlsafe(24)})
-        return redirect(url_for("index"))
+        return redirect(url_for("work"))
 
     @app.context_processor
     def common():
+        live = terms.live(owner()) if session.get("in") else []
         return {"csrf": session.get("csrf", ""), "OUTCOMES": ssh.OUTCOMES, "STATES": STATES,
-                "nav": request.endpoint, "display": ssh.display,
-                "live_terms": terms.live(owner()) if session.get("in") else []}
+                "nav": request.endpoint, "display": ssh.display, "all_hosts": ctx.host_list,
+                "live_terms": live, "live": {s.hid for s in live}}
 
     # -- pages ------------------------------------------------------------
     @app.get("/")
@@ -138,9 +145,8 @@ def create_app(config: dict | None = None) -> Flask:
                   "problem": sum(1 for h in hosts if h["last_outcome"] not in (None, "ok")),
                   "unchecked": sum(1 for h in hosts if h["last_outcome"] is None),
                   "transfers": sum(1 for t in transfers if t["state"] in ("running", "interrupted", "mismatch", "failed"))}
-        return render_template("index.html", hosts=hosts, transfers=transfers, counts=counts, audit=store.audit(6),
-                               jumps=store.jump_choices(), names={h["id"]: h["name"] for h in hosts},
-                               keys=remote.keys(home))
+        return render_template("index.html", hosts=ctx.host_list(), transfers=transfers, counts=counts, audit=store.audit(6),
+                               jumps=store.jump_choices(), keys=remote.keys(home))
 
     def start_scan(hid, h) -> bool:
         """Fetch host keys and park them for confirmation. False = no keys."""
@@ -166,13 +172,17 @@ def create_app(config: dict | None = None) -> Flask:
             flash(f"호스트 키를 받지 못했습니다 · {title}{via}. {text}", "error")
             return False
         store.log("호스트 키 조회", h["name"], ssh.display(res.argv), "ok", res.seconds, res.stderr)
-        token = secrets.token_urlsafe(12)
-        while len(pending) >= PENDING_LIMIT:
-            pending.pop(next(iter(pending)))
-        pending[token] = {"hid": hid, "lines": lines, "prints": ssh.fingerprints(lines), "command": ssh.display(res.argv),
-                          "mine": remote.local_known(home, t, lines)}
-        session[f"scan-{hid}"] = token
+        session[f"scan-{hid}"] = park({"hid": hid, "lines": lines, "prints": ssh.fingerprints(lines),
+                                       "command": ssh.display(res.argv), "mine": remote.local_known(home, t, lines)})
         return True
+
+    def quick_add(user, hostname, port, key, jid) -> int:
+        name = hostname if port == 22 else f"{hostname}:{port}"
+        if jid:
+            name = f"{name} · {store.host(jid)['name']} 경유"
+        hid = store.add_host(name=name[:40], host=hostname, port=port, user=user, key=key, note="", jump_id=jid)
+        store.log("대상 등록", name, "", "ok", detail=target(store.host(hid)).route)
+        return hid
 
     @app.post("/connect")
     def quick():
@@ -190,46 +200,89 @@ def create_app(config: dict | None = None) -> Flask:
             if key and key != found["key"]:
                 store.update_host(hid, key=key)
         else:
-            name = hostname if port == 22 else f"{hostname}:{port}"
-            if jid:
-                name = f"{name} · {store.host(jid)['name']} 경유"
             try:
-                hid = store.add_host(name=name[:40], host=hostname, port=port, user=user, key=key, note="", jump_id=jid)
+                hid = quick_add(user, hostname, port, key, jid)
             except Invalid as e:
                 flash(str(e), "error")
                 return redirect(url_for("index"))
-            store.log("대상 등록", name, "", "ok", detail=target(store.host(hid)).route)
         h = store.host(hid)
         if ssh.known(known, target(h)):
             return redirect(url_for("host", hid=hid))
         start_scan(hid, h)
         return redirect(url_for("host", hid=hid) + "#hostkey")
 
+    # -- import: ~/.ssh/config or picked files → preview → chosen entries -----
+    def import_view(found, left, source, token):
+        """Mark what is already registered, by address or by name."""
+        hosts = store.hosts()
+        places = {(h["host"], h["port"], h["user"]) for h in hosts}
+        titles = {h["name"] for h in hosts}
+        rows = [{**f, "i": i, "dup": (f["host"], f["port"], f["user"]) in places, "same_name": f["name"] in titles}
+                for i, f in enumerate(found)]
+        return render_template("import.html", rows=rows, left=left, source=source, token=token)
+
+    def park(item) -> str:
+        token = secrets.token_urlsafe(12)
+        while len(pending) >= PENDING_LIMIT:
+            pending.pop(next(iter(pending)))
+        pending[token] = item
+        return token
+
+    @app.get("/hosts/import")
+    def import_config():
+        found = remote.import_config(home)
+        return import_view(found, [], "~/.ssh/config", park({"owner": owner(), "import": found, "source": "~/.ssh/config"}))
+
+    @app.post("/hosts/import/files")
+    def import_files():
+        files = request.files.getlist("file")
+        rels = request.form.getlist("rel")
+        named = [(rels[i] if len(rels) == len(files) else f.filename or "", f.read()) for i, f in enumerate(files) if f.filename]
+        if not named:
+            flash("가져올 파일을 고르세요.", "error")
+            return redirect(url_for("import_config"))
+        try:
+            found, left = sessions.read_files(named, home)
+        except Invalid as e:
+            flash(str(e), "error")
+            return redirect(url_for("import_config"))
+        source = f"선택한 파일 {len(named)}개"
+        return import_view(found, left, source, park({"owner": owner(), "import": found, "source": source}))
+
     @app.post("/hosts/import")
     def import_hosts():
-        picked = set(request.form.getlist("alias"))
-        added, ids, wanted = 0, {}, {}
-        for item in remote.import_config(home):
-            if item["name"] not in picked:
+        plan = pending.get(request.form.get("token", ""))
+        if not plan or "import" not in plan or plan["owner"] != owner():
+            flash("미리보기가 만료되었습니다. 다시 불러오세요.", "error")
+            return redirect(url_for("import_config"))
+        pending.pop(request.form["token"])
+        picked, update = set(request.form.getlist("pick")), request.form.get("dup") == "update"
+        added, changed, ids = 0, 0, {}
+        for i, item in enumerate(plan["import"]):
+            if str(i) not in picked:
                 continue
-            try:
-                ids[item["name"]] = store.add_host(name=item["name"], host=item["host"], port=item["port"], user=item["user"],
-                                                   key=item["key"], note="~/.ssh/config에서 가져옴")
-                store.log("대상 가져오기", item["name"], "", "ok", detail=Target(item["host"], item["port"], item["user"]).label)
-                added += 1
-                if item["jump"]:
-                    wanted[item["name"]] = item["jump"]
-            except Invalid:
-                pass
+            found = [h for h in store.hosts() if (h["host"], h["port"], h["user"]) == (item["host"], item["port"], item["user"])]
+            if found:
+                if update:
+                    store.update_host(found[0]["id"], name=item["name"], grp=item["grp"] or found[0]["grp"],
+                                      key=item["key"] or found[0]["key"])
+                    changed += 1
+                continue
+            ids[item["name"]] = store.add_host(name=item["name"], host=item["host"], port=item["port"], user=item["user"],
+                                               key=item["key"], note=f"{plan['source']}에서 가져옴", grp=item["grp"])
+            store.log("대상 가져오기", item["name"], "", "ok", detail=Target(item["host"], item["port"], item["user"]).label)
+            added += 1
         # ProxyJump names another Host block: link it once both exist.
+        wanted = {f["name"]: f["jump"] for f in plan["import"] if f["jump"] and f["name"] in ids}
         by_name = {h["name"]: h for h in store.hosts()}
         for name, via in wanted.items():
             j = by_name.get(via)
-            if j and not j["jump_id"] and j["id"] != ids[name]:
+            if j and not j["jump_id"] and j["id"] != ids[name] and not store.routed_through(ids[name]):
                 store.update_host(ids[name], jump_id=j["id"])
                 store.log("경유 연결", name, "", "ok", detail=f"ProxyJump {via}")
-        flash(f"~/.ssh/config에서 대상 {added}개를 가져왔습니다. 각 대상의 호스트 키를 확인하세요." if added
-              else "가져온 대상이 없습니다. 이미 등록된 대상은 건너뜁니다.", "ok" if added else "error")
+        said = [f"{added}개를 새로 가져왔습니다" if added else "", f"{changed}개를 갱신했습니다" if changed else ""]
+        flash(" · ".join(filter(None, said)) + ". 새 대상은 처음 접속할 때 호스트 키를 확인합니다." if added or changed
+              else "가져온 대상이 없습니다. 이미 등록된 대상은 건너뜁니다.", "ok" if added or changed else "error")
         return redirect(url_for("index"))
 
     @app.post("/keys/new")
@@ -254,6 +307,8 @@ def create_app(config: dict | None = None) -> Flask:
         try:
             if "jump_id" in request.form:
                 return edit_jump(h)
+            if "host" in request.form:
+                return edit_info(h)
             fields = {"name": ssh.check_name(request.form.get("name", h["name"])),
                       "key": ssh.check_key(request.form.get("key"), home),
                       "note": (request.form.get("note", h["note"]) or "").strip()[:200]}
@@ -265,6 +320,26 @@ def create_app(config: dict | None = None) -> Flask:
         flash("대상 정보를 저장했습니다.", "ok")
         return redirect(url_for("host", hid=hid) + "#auth")
 
+    def edit_info(h):
+        """Name, address, group and note. A new address is a new server: its
+        host key has to be confirmed again."""
+        f = request.form
+        fields = {"name": ssh.check_name(f.get("name")), "host": ssh.check_host(f.get("host")), "port": ssh.check_port(f.get("port")),
+                  "user": ssh.check_user(f.get("user")), "grp": sessions.group_name(f.get("grp")), "note": (f.get("note") or "").strip()[:200]}
+        moved = (fields["host"], fields["port"]) != (h["host"], h["port"])
+        if moved or fields["user"] != h["user"]:
+            if any(manager.running(t["id"]) for t in store.transfers(h["id"])):
+                raise Invalid("전송 중에는 주소를 바꿀 수 없습니다.")
+            if store.routed_through(h["id"]):
+                raise Invalid("이 대상을 경유하는 대상이 있어 주소를 바꿀 수 없습니다. 먼저 그 대상들의 경로를 바꾸세요.")
+        old = target(h)
+        store.update_host(h["id"], **fields)
+        if moved:
+            ssh.forget(known, old)
+        store.log("대상 수정", fields["name"], "", "ok", detail=f"{old.route} → {target(store.host(h['id'])).route}")
+        flash("대상 정보를 저장했습니다." + (" 주소가 바뀌어 호스트 키를 다시 확인해야 합니다." if moved else ""), "ok")
+        return redirect(url_for("host", hid=h["id"]) + ("#hostkey" if moved else "#info"))
+
     def edit_jump(h):
         jid = jump_field(request.form.get("jump_id"), h["id"])
         if jid == h["jump_id"]:
@@ -272,10 +347,7 @@ def create_app(config: dict | None = None) -> Flask:
         if any(manager.running(t["id"]) for t in store.transfers(h["id"])):
             raise Invalid("전송 중에는 경로를 바꿀 수 없습니다.")
         old = target(h)
-        try:
-            store.update_host(h["id"], jump_id=jid)
-        except sqlite3.IntegrityError:
-            raise Invalid("같은 주소·사용자·경유 조합이 이미 등록되어 있습니다.") from None
+        store.update_host(h["id"], jump_id=jid)
         # The route is part of the host key entry: the old one no longer applies.
         ssh.forget(known, old)
         new = target(store.host(h["id"]))
@@ -291,16 +363,20 @@ def create_app(config: dict | None = None) -> Flask:
                 fields = {"name": ssh.check_name(form.get("name")), "host": ssh.check_host(form.get("host")),
                           "port": ssh.check_port(form.get("port", "22")), "user": ssh.check_user(form.get("user")),
                           "key": ssh.check_key(form.get("key"), Path(app.config["HOME"])),
-                          "note": (form.get("note") or "").strip()[:200], "jump_id": jump_field(form.get("jump_id"))}
+                          "note": (form.get("note") or "").strip()[:200], "jump_id": jump_field(form.get("jump_id")),
+                          "grp": sessions.group_name(form.get("grp"))}
                 hid = store.add_host(**fields)
                 store.log("대상 등록", fields["name"], "", "ok", detail=target(store.host(hid)).route)
                 flash("대상을 등록했습니다. 다음 단계는 호스트 키 확인입니다.", "ok")
                 return redirect(url_for("host", hid=hid))
             except Invalid as e:
                 flash(str(e), "error")
-        return render_template("new_host.html", form=form, keys=remote.keys(home), config=remote.import_config(home),
-                               known_names={(h["host"], h["port"], h["user"]) for h in store.hosts()},
-                               jumps=store.jump_choices())
+        src = store.host(request.args.get("copy", 0, type=int)) if request.method == "GET" else None
+        if src:     # duplicate: the same settings, to be changed before saving
+            form = {**{k: src[k] or "" for k in ("host", "user", "key", "note", "grp", "jump_id")},
+                    "port": str(src["port"]), "name": f"{src['name'][:34]} 복사본"}
+        return render_template("new_host.html", form=form, copy=src, keys=remote.keys(home), config=len(remote.import_config(home)),
+                               jumps=store.jump_choices(), groups=store.groups())
 
     @app.get("/hosts/<int:hid>")
     def host(hid):
@@ -315,7 +391,7 @@ def create_app(config: dict | None = None) -> Flask:
             terminal=ssh.display(ssh.ssh_argv(t, known, batch=False)),
             check_cmd=ssh.display(ssh.ssh_argv(t, known, ["true"])),
             can_open=bool(app.config["TERMINAL"] and terminal_program()),
-            downloads=str(manager.downloads()), jump=store.host(h["jump_id"]) if h["jump_id"] else None,
+            downloads=str(manager.downloads()), jump=store.host(h["jump_id"]) if h["jump_id"] else None, groups=store.groups(),
             jumps=store.jump_choices(exclude=hid), routed=store.routed_through(hid), unready=jump_unready(h))
 
     @app.post("/hosts/<int:hid>/scan")
@@ -330,7 +406,7 @@ def create_app(config: dict | None = None) -> Flask:
         h = host_or_404(hid)
         token = session.pop(f"scan-{hid}", "")
         scan = pending.pop(token, None)
-        if not scan or scan["hid"] != hid or request.form.get("confirm") != "yes":
+        if not scan or scan.get("hid") != hid or request.form.get("confirm") != "yes":
             flash("지문 확인란을 선택한 뒤 등록하세요. 조회 결과가 만료되었다면 다시 조회합니다.", "error")
             return redirect(url_for("host", hid=hid))
         try:
@@ -365,19 +441,24 @@ def create_app(config: dict | None = None) -> Flask:
         flash(f"{ssh.OUTCOMES[outcome][0]} · {res.seconds:.2f}초 — {ssh.OUTCOMES[outcome][1]}", "ok" if outcome == "ok" else "error")
         return redirect(url_for("host", hid=hid))
 
+    def delete_host(h):
+        if any(manager.running(t["id"]) for t in store.transfers(h["id"])):
+            raise Invalid("전송 중에는 삭제할 수 없습니다.")
+        users = store.routed_through(h["id"])
+        if users:
+            raise Invalid("이 대상을 경유하는 대상이 있어 삭제할 수 없습니다: " + ", ".join(u["name"] for u in users[:3]))
+        ssh.forget(known, target(h))
+        store.delete_host(h["id"])
+        store.log("대상 삭제", h["name"], "", "ok")
+
     @app.post("/hosts/<int:hid>/delete")
     def delete(hid):
         h = host_or_404(hid)
-        if any(manager.running(t["id"]) for t in store.transfers(hid)):
-            flash("전송 중에는 삭제할 수 없습니다.", "error")
+        try:
+            delete_host(h)
+        except Invalid as e:
+            flash(str(e), "error")
             return redirect(url_for("host", hid=hid))
-        users = store.routed_through(hid)
-        if users:
-            flash("이 대상을 경유하는 대상이 있어 삭제할 수 없습니다: " + ", ".join(u["name"] for u in users[:3]), "error")
-            return redirect(url_for("host", hid=hid))
-        ssh.forget(known, target(h))
-        store.delete_host(hid)
-        store.log("대상 삭제", h["name"], "", "ok")
         flash("대상과 호스트 키를 삭제했습니다.", "ok")
         return redirect(url_for("index"))
 
@@ -404,33 +485,39 @@ def create_app(config: dict | None = None) -> Flask:
                       outcome, s.seconds, f"종료 코드 {s.code}")
         return done
 
-    @app.post("/hosts/<int:hid>/shell")
-    def shell(hid):
-        h = host_or_404(hid)
+    def open_shell(h, mode, cols, rows):
+        """A pty running ssh (or ssh-copy-id) for this browser login."""
         t = target(h)
         reason = jump_unready(h)
         if reason or not ssh.known(known, t):
-            flash(reason or "호스트 키를 먼저 확인하고 등록하세요.", "error")
-            return redirect(url_for("host", hid=hid) + "#hostkey")
-        mode = request.form.get("mode", "shell")
+            raise api.NeedsHost(reason or "호스트 키를 먼저 확인하고 등록하세요.")
         if mode == "copy-id":
             pub = (h["key"] + ".pub") if h["key"] else None
             if not pub or not Path(pub).exists():
-                flash("이 대상에 연결된 키가 없습니다. 키를 고르거나 새로 만드세요.", "error")
-                return redirect(url_for("host", hid=hid) + "#auth")
+                raise Invalid("이 대상에 연결된 키가 없습니다. 키를 고르거나 새로 만드세요.")
             # ssh-copy-id keeps its scratch files in ~/.ssh: make sure it exists.
             remote.ssh_dir(home).mkdir(mode=0o700, exist_ok=True)
             argv, label = remote.copy_id_argv(t, known, pub), "키 설치 · " + h["name"]
         else:
             argv, label = ssh.ssh_argv(t, known, batch=False, tty=True), "셸 · " + h["name"]
+        s = terms.open(argv, owner(), label, cols, rows, on_exit=session_exit(h), env={"HOME": str(home)}, hid=h["id"])
+        store.touch_host(h["id"])
+        store.log("터미널 시작" if mode != "copy-id" else "키 설치 시작", h["name"], ssh.display(argv), "started")
+        return s
+
+    @app.post("/hosts/<int:hid>/shell")
+    def shell(hid):
+        h = host_or_404(hid)
         try:
-            s = terms.open(argv, owner(), label, request.form.get("cols", 110, type=int),
-                           request.form.get("rows", 32, type=int), on_exit=session_exit(h), env={"HOME": str(home)})
+            s = open_shell(h, request.form.get("mode", "shell"), request.form.get("cols", 110, type=int), request.form.get("rows", 32, type=int))
         except Invalid as e:
             flash(str(e), "error")
-            return redirect(url_for("host", hid=hid))
-        store.log("터미널 시작" if mode != "copy-id" else "키 설치 시작", h["name"], ssh.display(argv), "started")
-        return redirect(url_for("term_page", sid=s.id, hid=hid))
+            return redirect(url_for("host", hid=hid) + ("#hostkey" if isinstance(e, api.NeedsHost) else "#auth"))
+        return redirect(url_for("work", open=s.id))
+
+    @app.get("/work")
+    def work():
+        return render_template("work.html", state=ctx.workspace_state())
 
     def term_or_404(sid):
         s = terms.get(sid, owner())
@@ -440,18 +527,7 @@ def create_app(config: dict | None = None) -> Flask:
 
     @app.get("/term/<sid>")
     def term_page(sid):
-        s = term_or_404(sid)
-        h = store.host(request.args.get("hid", type=int) or 0)
-        return render_template("term.html", s=s, h=h, command=ssh.display(s.argv))
-
-    @app.get("/term/<sid>/read")
-    def term_read(sid):
-        s = term_or_404(sid)
-        data, pos = s.read(request.args.get("pos", 0, type=int), wait=min(request.args.get("wait", 15, type=float), 25))
-        out = s.outcome
-        return jsonify(data=base64.b64encode(data).decode(), pos=pos, closed=s.closed, code=s.code,
-                       outcome=out, title=ssh.OUTCOMES[out][0] if out else None,
-                       advice=ssh.OUTCOMES[out][1] if out and out not in ("ok",) else None)
+        return redirect(url_for("work", open=term_or_404(sid).id))
 
     @app.post("/term/<sid>/write")
     def term_write(sid):
@@ -461,7 +537,7 @@ def create_app(config: dict | None = None) -> Flask:
             data = base64.b64decode(body.get("data", ""), validate=True)
         except ValueError:
             abort(400)
-        if body.get("cols") and body.get("rows"):
+        if isinstance(body.get("cols"), int) and isinstance(body.get("rows"), int):
             s.resize(body["cols"], body["rows"])
         if data:
             s.write(data)
@@ -471,127 +547,14 @@ def create_app(config: dict | None = None) -> Flask:
     def term_close(sid):
         s = term_or_404(sid)
         s.close()
-        if request.is_json:
-            return jsonify(ok=True)
-        hid = request.form.get("hid", type=int)
-        return redirect(url_for("host", hid=hid) if hid and store.host(hid) else url_for("index"))
+        return jsonify(ok=True)
 
     # -- remote files (SFTP browser) ------------------------------------------
     @app.get("/hosts/<int:hid>/files")
     def files(hid):
         h = host_or_404(hid)
         t = target(h)
-        path = request.args.get("path", "")
-        try:
-            cwd, entries, res, truncated = remote.listdir(t, known, path)
-        except Invalid as e:
-            if path:
-                flash(str(e), "error")
-                return redirect(url_for("files", hid=hid))
-            return render_template("files.html", h=h, error=str(e), cwd=None, entries=[], crumbs=[], command="",
-                                   running=[], truncated=False, route=None)
-        active = [x for x in store.transfers(hid, 20) if x["state"] in ("ready", "queued", "running", "verifying")]
-        return render_template("files.html", h=h, cwd=cwd, entries=entries, crumbs=remote.crumbs(cwd), error=None,
-                               parent=remote.parent(cwd), command=ssh.display(res.argv), running=active,
-                               truncated=truncated, recent=store.transfers(hid, 6),
-                               route=f"{t.jump.label} 경유" if t.jump else None)
-
-    @app.post("/hosts/<int:hid>/files/mkdir")
-    def files_mkdir(hid):
-        h = host_or_404(hid)
-        cwd = request.form.get("cwd", "")
-        try:
-            res = remote.mkdir(target(h), known, cwd, request.form.get("name", ""))
-            if res.code != 0:
-                raise Invalid("폴더를 만들지 못했습니다: " + (res.stderr.strip().splitlines() or ["권한 또는 이름 충돌"])[-1])
-            store.log("원격 폴더 생성", h["name"], ssh.display(res.argv), "ok", res.seconds)
-            flash("폴더를 만들었습니다.", "ok")
-        except Invalid as e:
-            flash(str(e), "error")
-        return redirect(url_for("files", hid=hid, path=cwd))
-
-    @app.post("/hosts/<int:hid>/files/get")
-    def files_get(hid):
-        h = host_or_404(hid)
-        cwd = request.form.get("cwd", "")
-        names = request.form.getlist("name")[:50]
-        started = 0
-        for name in names:
-            try:
-                tid = manager.create(h, "download", "", remote.join(cwd, name), request.form.get("overwrite") == "yes")
-                manager.start(tid)
-                started += 1
-            except Invalid as e:
-                flash(f"{name}: {e}", "error")
-        if started:
-            flash(f"{started}개 항목을 받기 시작했습니다. 폴더는 안의 파일까지 받고, 끝나면 양쪽 SHA-256을 비교합니다.", "ok")
-        return redirect(url_for("files", hid=hid, path=cwd))
-
-    @app.post("/hosts/<int:hid>/files/put")
-    def files_put(hid):
-        h = host_or_404(hid)
-        cwd = request.form.get("cwd", "")
-        overwrite = request.form.get("overwrite") == "yes"
-        started = 0
-        for f in request.files.getlist("file")[:50]:
-            name = Path(f.filename or "").name
-            if not name or UNSAFE.search(name) or name in (".", ".."):
-                flash(f"{name or '(이름 없음)'}: 이름에 따옴표, 역슬래시, * ? [ ] 가 있으면 보낼 수 없습니다.", "error")
-                continue
-            box = manager.uploads() / secrets.token_hex(6)
-            box.mkdir(mode=0o700)
-            staged = box / name
-            f.save(staged)
-            try:
-                tid = manager.create_staged(h, staged, remote.join(cwd, name), overwrite)
-                manager.start(tid)
-                started += 1
-            except Invalid as e:
-                staged.unlink(missing_ok=True)
-                box.rmdir()
-                flash(f"{name}: {e}", "error")
-        if started:
-            store.log("브라우저 업로드 접수", h["name"], "", "ok", detail=f"{started}개 → {cwd}")
-            flash(f"파일 {started}개를 올리기 시작했습니다. 끝나면 양쪽 SHA-256을 비교합니다.", "ok")
-        nxt = url_for("files", hid=hid, path=cwd)
-        # The page uploads with XHR for a progress line; answering with the next
-        # address (not a redirect) keeps the flash message for that page.
-        return jsonify(next=nxt) if request.headers.get("X-Requested-With") == "tac" else redirect(nxt)
-
-    @app.post("/hosts/<int:hid>/files/putdir")
-    def files_putdir(hid):
-        """Folder picked in the browser: each part arrives with its relative
-        path ('photos/2024/a.jpg'); TAC rebuilds the tree, then sends it."""
-        h = host_or_404(hid)
-        cwd = request.form.get("cwd", "")
-        nxt = url_for("files", hid=hid, path=cwd)
-        answer = (lambda: jsonify(next=nxt)) if request.headers.get("X-Requested-With") == "tac" else (lambda: redirect(nxt))
-        files, rels = request.files.getlist("file"), request.form.getlist("rel")
-        box = manager.uploads() / secrets.token_hex(6)
-        try:
-            if not files or len(files) != len(rels):
-                raise Invalid("폴더 목록을 받지 못했습니다. 다시 선택하세요.")
-            if len(files) > 5000:
-                raise Invalid("폴더 안 파일이 5000개를 넘습니다. 나눠서 올리세요.")
-            parts = [remote.safe_rel(r) for r in rels]
-            tops = {p[0] for p in parts}
-            if len(tops) != 1 or any(len(p) < 2 for p in parts):
-                raise Invalid("폴더 하나를 골라 주세요.")
-            box.mkdir(mode=0o700)
-            for f, p in zip(files, parts):
-                dest = box.joinpath(*p)
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                f.save(dest)
-            top = tops.pop()
-            tid = manager.create_staged_folder(h, box / top, remote.join(cwd, top), request.form.get("overwrite") == "yes")
-            manager.start(tid)
-        except Invalid as e:
-            shutil.rmtree(box, ignore_errors=True)
-            flash(str(e), "error")
-            return answer()
-        store.log("브라우저 폴더 업로드 접수", h["name"], "", "ok", detail=f"{top} · 파일 {len(files)}개 → {cwd}")
-        flash(f"폴더 {top}(파일 {len(files)}개)를 올리기 시작했습니다. 끝나면 파일마다 양쪽 SHA-256을 비교합니다.", "ok")
-        return answer()
+        return render_template("files.html", h=h, path=request.args.get("path", ""), route=f"{t.jump.label} 경유" if t.jump else None)
 
     @app.get("/transfers/<int:tid>/file")
     def transfer_file(tid):
@@ -616,7 +579,8 @@ def create_app(config: dict | None = None) -> Flask:
         h = host_or_404(hid)
         f = request.form
         try:
-            tid = manager.create(h, f.get("direction"), f.get("local", ""), f.get("remote", ""), f.get("overwrite") == "yes")
+            tid = manager.create(h, f.get("direction"), f.get("local", ""), f.get("remote", ""),
+                                 "overwrite" if f.get("overwrite") == "yes" else "ask")
             manager.start(tid)
         except Invalid as e:
             flash(str(e), "error")
@@ -640,19 +604,6 @@ def create_app(config: dict | None = None) -> Flask:
         return jsonify(state=row["state"], label=STATES[row["state"]], done=done, size=row["size"],
                        message=row["message"], running=manager.running(tid), speed=speed, left=left)
 
-    @app.get("/transfers/active")
-    def transfers_active():
-        rows = store.transfers(limit=30)
-        out = []
-        for row in rows:
-            if row["state"] not in ("ready", "queued", "running", "verifying"):
-                continue
-            done = manager.progress(row) if row["state"] == "running" else row["done"]
-            speed, left = manager.rate(row["id"], row["size"], done) if row["state"] == "running" else (None, None)
-            out.append({"id": row["id"], "state": row["state"], "label": STATES[row["state"]], "done": done,
-                        "size": row["size"], "speed": speed, "left": left})
-        return jsonify(items=out)
-
     @app.post("/transfers/<int:tid>/<action>")
     def transfer_action(tid, action):
         store.transfer(tid) or abort(404)
@@ -671,10 +622,27 @@ def create_app(config: dict | None = None) -> Flask:
             flash(str(e), "error")
         return redirect(url_for("transfer", tid=tid))
 
+    @app.route("/settings", methods=["GET", "POST"])
+    def settings():
+        if request.method == "POST":
+            f = request.form
+            try:
+                prefs.save(store, {**{k: f.get(k) for k in (*prefs.CHOICES, *prefs.RANGES)},
+                                   **{k: f.get(k) == "yes" for k, v in prefs.DEFAULTS.items() if isinstance(v, bool)}})
+                flash("설정을 저장했습니다. 열려 있는 작업 공간은 새로 고치면 바뀝니다.", "ok")
+            except Invalid as e:
+                flash(str(e), "error")
+            return redirect(url_for("settings"))
+        return render_template("settings.html", p=prefs.load(store), choices=prefs.CHOICES, ranges=prefs.RANGES)
+
     @app.get("/audit")
     def audit():
         return render_template("audit.html", rows=store.audit(200))
 
+    ctx = SimpleNamespace(store=store, known=known, manager=manager, terms=terms, home=home, data=data, owner=owner, target=target,
+                          jump_unready=jump_unready, host_or_404=host_or_404, start_scan=start_scan, quick_add=quick_add,
+                          open_shell=open_shell, delete_host=delete_host)
+    api.register(app, ctx)
     return app
 
 

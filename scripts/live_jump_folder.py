@@ -10,6 +10,7 @@ import io, os, shutil, subprocess, tempfile, time, zipfile
 from pathlib import Path
 from tac.core import ssh
 from tac.web.app import create_app
+from scripts.termread import read
 
 root = Path(tempfile.mkdtemp(prefix="tac-jump-", dir=Path.home()/".cache"))
 app = create_app({"DATA_DIR": root/"data", "LAUNCH_TOKEN": "t", "TERMINAL": False, "LIMIT_KBIT": 4000})
@@ -53,17 +54,17 @@ page = c.get(r.location.split("#")[0]).get_data(as_text=True)
 print("closed port via jump:", "연결 거부" in page)
 
 # 4. browser terminal through the jump
-r = c.post(f"/hosts/{hid}/shell", data={"csrf": csrf}); sid = r.location.split("/term/")[1].split("?")[0]
+r = c.post(f"/hosts/{hid}/shell", data={"csrf": csrf}); sid = r.location.split("open=")[1]
 import base64
 out, pos = "", 0
 for _ in range(40):
-    j = c.get(f"/term/{sid}/read?pos={pos}&wait=1").get_json(); pos = j["pos"]
+    j = read(c, csrf, sid, pos, 1); pos = j["pos"]
     out += base64.b64decode(j["data"]).decode(errors="replace")
     if "$ " in out: break
 c.post(f"/term/{sid}/write", json={"data": base64.b64encode(b"echo JUMP-$((6*7)); exit\n").decode()},
        headers={"X-CSRF": csrf})
 for _ in range(40):
-    j = c.get(f"/term/{sid}/read?pos={pos}&wait=1").get_json(); pos = j["pos"]
+    j = read(c, csrf, sid, pos, 1); pos = j["pos"]
     out += base64.b64decode(j["data"]).decode(errors="replace")
     if j["closed"]: break
 print("terminal via jump:", "JUMP-42" in out, j["outcome"])
@@ -94,8 +95,7 @@ post(f"/transfers/{tid}/resume"); row = wait(tid)
 print("sent again:", row["state"], "attempts", row["attempts"])
 
 # 7. folder download through the jump: interrupt, resume, verify, zip
-r = post(f"/hosts/{hid}/files/get", cwd="/tmp/tac-folder", name="photos")
-did = max(t["id"] for t in store.transfers())
+did = mgr.create(store.host(hid), "download", "", "/tmp/tac-folder/photos"); mgr.start(did)
 time.sleep(6); mgr.cancel(did); row = wait(did)
 print("download cut:", row["state"], "| done", row["done"], "of", row["size"])
 post(f"/transfers/{did}/resume"); row = wait(did)

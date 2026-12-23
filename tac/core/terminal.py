@@ -23,15 +23,16 @@ from . import ssh
 
 RING = 1 << 20        # bytes of scrollback kept for re-attach
 TAIL = 4096           # bytes kept to classify how ssh ended
-MAX_SESSIONS = 6
+CHUNK = 256 << 10     # bytes per session in one answer
+MAX_SESSIONS = 16
 IDLE_SECONDS = 30 * 60
 
 
 class Session:
     def __init__(self, argv: list[str], owner: str, label: str, cols: int = 100, rows: int = 30,
-                 on_exit=None, env: dict | None = None):
+                 on_exit=None, env: dict | None = None, hid: int | None = None, bell=None):
         self.id = secrets.token_urlsafe(12)
-        self.argv, self.owner, self.label = argv, owner, label
+        self.argv, self.owner, self.label, self.hid = argv, owner, label, hid
         self.started = time.time()
         self.seen = time.monotonic()
         self.buf = bytearray()
@@ -40,7 +41,8 @@ class Session:
         self.closed = False
         self.code: int | None = None
         self.on_exit = on_exit
-        self.cond = threading.Condition()
+        self.lock = threading.Lock()
+        self.bell = bell or (lambda: None)   # called after every change
         env = {**ssh.clean_env(), **(env or {}), "TERM": "xterm-256color"}
         pid, fd = pty.fork()
         if pid == 0:  # child: replace with the one allowed program
@@ -61,14 +63,14 @@ class Session:
                 chunk = b""
             if not chunk:
                 break
-            with self.cond:
+            with self.lock:
                 self.buf += chunk
                 if len(self.buf) > RING:
                     drop = len(self.buf) - RING
                     del self.buf[:drop]
                     self.base += drop
                 self.tail = (self.tail + chunk)[-TAIL:]
-                self.cond.notify_all()
+            self.bell()
         try:
             _, status = os.waitpid(self.pid, 0)
             self.code = os.waitstatus_to_exitcode(status)
@@ -78,25 +80,28 @@ class Session:
             os.close(self.fd)
         except OSError:
             pass
-        with self.cond:
+        with self.lock:
             self.closed = True
-            self.cond.notify_all()
+        self.bell()
         if self.on_exit:
             self.on_exit(self)
 
-    def read(self, pos: int, wait: float = 15.0) -> tuple[bytes, int]:
-        """Bytes after stream offset `pos`, waiting up to `wait` seconds."""
+    @property
+    def end(self) -> int:
+        return self.base + len(self.buf)
+
+    def news(self, pos: int) -> bool:
+        return self.closed or pos != self.end
+
+    def since(self, pos: int) -> tuple[bytes, int, bool]:
+        """(bytes after stream offset `pos`, next offset, ended). At most CHUNK
+        bytes: a page that falls behind catches up in steps it can draw."""
         self.seen = time.monotonic()
-        deadline = time.monotonic() + wait
-        with self.cond:
-            while pos >= self.base + len(self.buf) and not self.closed:
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    break
-                self.cond.wait(left)
-            pos = max(pos, self.base)
-            data = bytes(self.buf[pos - self.base:])
-            return data, self.base + len(self.buf)
+        with self.lock:
+            pos = min(max(pos, self.base), self.end)
+            data = bytes(self.buf[pos - self.base:pos - self.base + CHUNK])
+            pos += len(data)
+            return data, pos, self.closed and pos == self.end
 
     def write(self, data: bytes) -> None:
         self.seen = time.monotonic()
@@ -151,14 +156,34 @@ class Terminals:
     def __init__(self):
         self.items: dict[str, Session] = {}
         self.lock = threading.Lock()
+        self.cond = threading.Condition()
 
-    def open(self, argv, owner, label, cols=100, rows=30, on_exit=None, env=None) -> Session:
+    def _ring(self):
+        with self.cond:
+            self.cond.notify_all()
+
+    def poll(self, wants: list[tuple[Session, int]], wait: float) -> list[tuple[Session, bytes, int, bool]]:
+        """Wait until any of the sessions has something new, then answer for all
+        that do. One request serves every pane: a browser keeps at most six
+        connections per address, so one long poll per terminal would run out."""
+        deadline = time.monotonic() + wait
+        for s, _ in wants:
+            s.seen = time.monotonic()
+        with self.cond:
+            while not any(s.news(pos) for s, pos in wants):
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                self.cond.wait(left)
+        return [(s, *s.since(pos)) for s, pos in wants if s.news(pos)]
+
+    def open(self, argv, owner, label, cols=100, rows=30, on_exit=None, env=None, hid=None) -> Session:
         with self.lock:
             self._reap()
             live = [s for s in self.items.values() if not s.closed]
             if len(live) >= MAX_SESSIONS:
                 raise ssh.Invalid(f"동시에 열 수 있는 터미널은 {MAX_SESSIONS}개입니다. 쓰지 않는 터미널을 닫으세요.")
-            s = Session(argv, owner, label, cols, rows, on_exit, env)
+            s = Session(argv, owner, label, cols, rows, on_exit, env, hid, self._ring)
             self.items[s.id] = s
             return s
 

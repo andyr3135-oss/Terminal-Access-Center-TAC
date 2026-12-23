@@ -18,7 +18,7 @@ from tac.web.app import data_dir
 
 
 class TacApp(App):
-    TITLE = "TAC · Terminal Access Center"
+    TITLE = "PTAC · Terminal Access Center"
     CSS = """
     Screen { background: $surface; }
     #help { padding: 0 1; color: $text-muted; }

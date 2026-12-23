@@ -81,7 +81,7 @@ def main():
             seen = pct()
             proc.send_signal(how)
             proc.wait(10)
-            expect(p.locator("[data-lost]")).to_contain_text("TAC 서버에 연결하지 못했습니다")
+            expect(p.locator("[data-lost]")).to_contain_text("PTAC 서버에 연결하지 못했습니다")
             print("killed at", seen, "% · page:", p.locator("[data-lost]").text_content())
             time.sleep(1)
             left = len(senders(data))

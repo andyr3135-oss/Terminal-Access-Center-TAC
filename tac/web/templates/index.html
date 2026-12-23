@@ -1,80 +1,70 @@
-{% extends "base.html" %}{% from "macros.html" import badge, state, size with context %}
+{% extends "base.html" %}{% from "macros.html" import badge, state, size with context %}{% from "icons.html" import ico %}
 {% block title %}접속 대상{% endblock %}
-{% block path %}<span>원격 접속</span><b>접속 대상</b>{% endblock %}
+{% block path %}<h1>접속 대상</h1>
+<p class="tally"><span>전체 <b>{{ counts.hosts }}</b></span><span class="ok">점검 성공 <b>{{ counts.ok }}</b></span><span class="bad">확인 필요 <b>{{ counts.problem }}</b></span><span>미점검 <b>{{ counts.unchecked }}</b></span></p>{% endblock %}
+{% block actions %}<a class="button" href="{{ url_for('import_config') }}">{{ ico('import') }}가져오기</a>{% if hosts %}<a class="button" href="{{ url_for('export_hosts') }}" download>{{ ico('export') }}내보내기</a>{% endif %}{% endblock %}
+{% block page_class %}flush{% endblock %}
 {% block body %}
-<section class="panel quick" aria-labelledby="quick-title">
-  <div class="pad">
-    <h1 id="quick-title">어디에 접속할까요?</h1>
-    <p class="lead">주소 한 줄이면 됩니다. 서버의 호스트 키 지문을 먼저 보여 드리고, 확인하면 바로 터미널과 파일 전송을 쓸 수 있습니다.</p>
+<section data-cards>
+  {% macro row(h) %}
+  <tr data-host='{{ h|tojson }}'>
+    <td class="pick"><button type="button" class="iconb star" data-fav aria-pressed="{{ 'true' if h.fav else 'false' }}" aria-label="{{ h.name }} 즐겨찾기" title="즐겨찾기">{{ ico('star') }}</button></td>
+    <td><a class="hname" href="{{ url_for('host', hid=h.id) }}"><span class="pdot{% if h.id in live %} on{% endif %}" {% if h.id in live %}title="열린 터미널 있음"{% endif %}></span>{{ h.name }}</a>{% if h.fav and h.group %}<small class="note">{{ h.group }}</small>{% endif %}{% if h.note %}<small class="note" title="{{ h.note }}">{{ h.note }}</small>{% endif %}</td>
+    <td class="mono">{{ h.addr }}</td>
+    <td class="w2">{% if h.jump %}↪ {{ h.jump }}{% else %}<span class="muted">직접</span>{% endif %}</td>
+    <td class="w3">{% if h.key %}{{ h.key }}{% else %}<span class="muted">기본 키 / 비밀번호</span>{% endif %}</td>
+    <td class="w1">{{ badge(h.outcome) }}{% if h.seconds is not none %} <small class="num">{{ '%.1f'|format(h.seconds) }}초</small>{% endif %}</td>
+    <td class="w3 num">{% if h.used %}<time datetime="{{ h.used }}">{{ h.used[:16].replace('T',' ') }}</time>{% else %}<span class="muted">—</span>{% endif %}</td>
+    <td class="end"><div class="rowacts">
+      <form method="post" action="{{ url_for('shell', hid=h.id) }}" data-term-form><input type="hidden" name="csrf" value="{{ csrf }}"><button class="small" aria-label="{{ h.name }} 터미널">{{ ico('work') }}<span>터미널</span></button></form>
+      <a class="button small" href="{{ url_for('files', hid=h.id) }}" aria-label="{{ h.name }} 파일">{{ ico('files') }}<span>파일</span></a>
+      <button type="button" class="iconb" data-more aria-haspopup="menu" aria-label="{{ h.name }} 더 보기">{{ ico('more') }}</button></div></td>
+  </tr>
+  {% endmacro %}
+  {% macro group(title, list) %}<tbody data-cardgroup><tr class="grouprow"><th colspan="8" scope="rowgroup">{{ title }}<span>{{ list|length }}</span></th></tr>{% for h in list %}{{ row(h) }}{% endfor %}</tbody>{% endmacro %}
+  <div class="strip listhead">
+    {% if hosts %}<label class="lead-i listfind">{{ ico('search') }}<span class="sr">대상 찾기</span><input class="search" type="search" name="find" placeholder="이름·주소·그룹" autocomplete="off" data-cards-find></label><small data-cards-count>{{ hosts|length }}개</small>{% endif %}
     <form class="quickform" method="post" action="{{ url_for('quick') }}">
       <input type="hidden" name="csrf" value="{{ csrf }}">
-      <label class="grow"><span class="sr">접속 주소</span><input name="address" required autocomplete="off" spellcheck="false" placeholder="사용자@주소:포트   예) ubuntu@192.168.0.10  ·  ubuntu@server.example.com:2222" autofocus></label>
+      <label class="grow lead-i">{{ ico('plug') }}<span class="sr">접속 주소</span><input name="address" required autocomplete="off" spellcheck="false" placeholder="사용자@주소:포트"></label>
       <label><span class="sr">키 파일</span><select name="key">
         <option value="">기본 키 / 비밀번호</option>
         {% for k in keys if not k.problem %}<option value="{{ k.path }}">{{ k.name }} ({{ k.kind }})</option>{% endfor %}
       </select></label>
-      {% if jumps %}<label><span class="sr">경유 호스트</span><select name="jump_id" title="내부망 서버는 등록된 점프 호스트를 거쳐 접속합니다">
+      {% if jumps %}<label><span class="sr">경유 호스트</span><select name="jump_id">
         <option value="">직접 접속</option>
         {% for j in jumps %}<option value="{{ j.id }}">경유 · {{ j.name }}</option>{% endfor %}
       </select></label>{% endif %}
-      <button class="primary big">접속 준비 →</button>
+      <button class="primary">접속 준비 →</button>
     </form>
-    <p class="hint">처음 접속하는 서버도 괜찮습니다. 비밀번호 서버는 브라우저 터미널에서 비밀번호를 입력하고, 원하면 그 자리에서 키를 설치해 다음부터 비밀번호 없이 접속합니다.</p>
   </div>
-</section>
-
-<section class="metrics" aria-label="요약">
-  <div class="metric"><small>등록 대상</small><b>{{ counts.hosts }}</b></div>
-  <div class="metric ok"><small>최근 점검 성공</small><b>{{ counts.ok }}</b></div>
-  <div class="metric bad"><small>확인 필요</small><b>{{ counts.problem }}</b><small>{{ counts.unchecked }}개 미점검</small></div>
-  <div class="metric warn"><small>진행·중단 전송</small><b>{{ counts.transfers }}</b></div>
-</section>
-
-{% if live_terms %}
-<section class="panel">
-  <header><h2>열려 있는 터미널</h2><small>{{ live_terms|length }}개</small></header>
-  <ul class="list">{% for s in live_terms %}
-    <li><a href="{{ url_for('term_page', sid=s.id) }}"><span>&gt;_ {{ s.label }}</span><small>{{ (s.seconds // 60)|int }}분째 연결 중</small></a><a class="button small" href="{{ url_for('term_page', sid=s.id) }}">돌아가기</a></li>
-  {% endfor %}</ul>
-</section>
-{% endif %}
-
-<section class="panel">
-  <header><h2>접속 대상</h2><div class="actions"><small>{{ hosts|length }}개</small><a class="button small" href="{{ url_for('new_host') }}">＋ 직접 등록·가져오기</a></div></header>
   {% if hosts %}
-  <div class="cards">{% for h in hosts %}
-    <article class="hostcard">
-      <div class="top">
-        <a href="{{ url_for('host', hid=h.id) }}"><b>{{ h.name }}</b></a>
-        {{ badge(h.last_outcome) }}
-      </div>
-      <p class="mono small addr">{{ h.user }}@{{ h.host }}{% if h.port != 22 %}:{{ h.port }}{% endif %}</p>
-      {% if h.jump_id %}<p class="small route">↪ {{ names.get(h.jump_id, '?') }} 경유</p>{% endif %}
-      <p class="small muted">키 · {{ h.key.split('/')[-1] if h.key else '기본 키 / 비밀번호' }}{% if h.last_seconds is not none %} · 응답 {{ '%.1f'|format(h.last_seconds) }}초{% endif %}</p>
-      <div class="actions">
-        <form method="post" action="{{ url_for('shell', hid=h.id) }}" data-term-form><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary small">&gt;_ 터미널</button></form>
-        <a class="button small" href="{{ url_for('files', hid=h.id) }}">⇅ 파일</a>
-        <a class="button small ghostb" href="{{ url_for('host', hid=h.id) }}">상세</a>
-      </div>
-    </article>
-  {% endfor %}</div>
+  <div class="table"><table class="hosts">
+    <thead><tr><th></th><th>이름</th><th>주소</th><th class="w2">경로</th><th class="w3">키</th><th class="w1">점검</th><th class="w3 num">마지막 접속</th><th></th></tr></thead>
+    {% set favs = hosts|selectattr('fav')|list %}
+    {% if favs %}{{ group('즐겨찾기', favs) }}{% endif %}
+    {% for g in hosts|rejectattr('fav')|groupby('group')|sort(attribute='0', reverse=false) if g.grouper %}{{ group(g.grouper, g.list) }}{% endfor %}
+    {% set rest = hosts|rejectattr('fav')|selectattr('group', 'equalto', '')|list %}
+    {% if rest %}{{ group('그룹 없음', rest) }}{% endif %}
+  </table></div>
+  <p class="muted pad" data-cards-none hidden>찾는 대상이 없습니다.</p>
   {% else %}
-  <div class="empty"><p><b>아직 등록한 서버가 없습니다.</b></p><p>위 칸에 <code>사용자@주소</code>를 넣거나, 이미 쓰던 <code>~/.ssh/config</code>에서 가져오세요.</p><a class="button" href="{{ url_for('new_host') }}">~/.ssh/config에서 가져오기</a></div>
+  <div class="empty"><p><b>등록한 대상이 없습니다.</b></p><div class="actions"><a class="button primary" href="{{ url_for('new_host') }}" data-sheet-link>대상 등록</a><a class="button" href="{{ url_for('import_config') }}">Xshell·OpenSSH 가져오기</a></div></div>
   {% endif %}
 </section>
 
-<div class="grid2">
-  <section class="panel">
+<div class="docks">
+  <section>
     <header><h2>최근 전송</h2><a href="{{ url_for('transfers') }}">전체</a></header>
-    {% if transfers %}<ul class="list">{% for t in transfers %}
+    {% if transfers %}<ul class="list">{% for t in transfers[:6] %}
       <li><a href="{{ url_for('transfer', tid=t.id) }}"><span>{{ '↑' if t.direction == 'upload' else '↓' }} {{ t.remote.split('/')[-1] }}</span><small>{{ t.host_name }} · {{ size(t.size) }}</small></a>{{ state(t.state) }}</li>
-    {% endfor %}</ul>{% else %}<p class="muted pad">아직 전송이 없습니다.</p>{% endif %}
+    {% endfor %}</ul>{% else %}<p class="muted pad">전송 없음</p>{% endif %}
   </section>
-  <section class="panel">
-    <header><h2>최근 감사 기록</h2><a href="{{ url_for('audit') }}">전체</a></header>
+  <section>
+    <header><h2>최근 기록</h2><a href="{{ url_for('audit') }}">전체</a></header>
     {% if audit %}<ul class="list">{% for a in audit %}
-      <li><span><b>{{ a.action }}</b> · {{ a.target or '' }}<small class="block">{{ a.at[:19].replace('T',' ') }} UTC</small></span><span class="badge {{ 'ok' if a.outcome in ('ok','verified','launched','started') else 'bad' }}">{{ OUTCOMES[a.outcome][0] if a.outcome in OUTCOMES else STATES.get(a.outcome, {'started':'시작','launched':'실행'}.get(a.outcome, a.outcome)) }}</span></li>
-    {% endfor %}</ul>{% else %}<p class="muted pad">기록이 없습니다.</p>{% endif %}
+      <li><span class="line"><b>{{ a.action }}</b><small>{{ a.target or '' }}</small><small class="num"><time datetime="{{ a.at }}">{{ a.at[:16].replace('T',' ') }}</time></small></span><span class="badge {{ 'ok' if a.outcome in ('ok','verified','launched','started') else 'bad' }}">{{ OUTCOMES[a.outcome][0] if a.outcome in OUTCOMES else STATES.get(a.outcome, {'started':'시작','launched':'실행'}.get(a.outcome, a.outcome)) }}</span></li>
+    {% endfor %}</ul>{% else %}<p class="muted pad">기록 없음</p>{% endif %}
   </section>
 </div>
 {% endblock %}

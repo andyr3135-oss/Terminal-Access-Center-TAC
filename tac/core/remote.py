@@ -44,7 +44,9 @@ def listdir(target: Target, known: Path, path: str = "") -> tuple[str, list[Entr
     path = (path or "").strip()
     if len(path) > 1024 or "\0" in path or "\n" in path:
         raise Invalid("원격 경로가 올바르지 않습니다.")
-    res = ssh.run(ssh.ssh_argv(target, known, ["sh", "-c", LIST_SCRIPT, "sh", path]), timeout=20,
+    if path == "~" or path.startswith("~/"):
+        path = path[2:]     # ssh starts in the remote home
+    res = ssh.run(ssh.ssh_argv(target, known, ["sh", "-c", LIST_SCRIPT, "sh", path], mux=True), timeout=20,
                   limit=ssh.LISTING_LIMIT)
     if res.code == 3:
         raise Invalid("그 폴더로 들어갈 수 없습니다. 폴더가 없거나 권한이 없습니다.")
@@ -93,10 +95,45 @@ def crumbs(cwd: str) -> list[tuple[str, str]]:
 
 
 def mkdir(target: Target, known: Path, cwd: str, name: str) -> ssh.Result:
-    name = (name or "").strip()
-    if not name or len(name) > 255 or re.search(r"[\x00-\x1f\x7f/]", name):
-        raise Invalid("폴더 이름에는 / 와 제어 문자를 쓸 수 없습니다.")
-    return ssh.run(ssh.ssh_argv(target, known, ["mkdir", "--", join(cwd, name)]), timeout=15)
+    return ssh.run(ssh.ssh_argv(target, known, ["mkdir", "--", child(cwd, name.strip())], mux=True), timeout=15)
+
+
+def child(cwd: str, name: str) -> str:
+    """Path of one entry of a listed folder. Quotes and spaces are fine here
+    (every word is quoted for the remote shell); control characters are not."""
+    if not cwd.startswith("/") or not name or len(name) > 255 or re.search("[\x00-\x1f\x7f\ufffd]", name):
+        raise Invalid("이름에는 / 와 제어 문자를 쓸 수 없습니다.")
+    return join(cwd, name)
+
+
+RENAME_SCRIPT = 'if [ -e "$2" ] || [ -L "$2" ]; then exit 5; fi; mv -T -- "$1" "$2"'
+
+
+def rename(target: Target, known: Path, cwd: str, name: str, new: str) -> ssh.Result:
+    res = ssh.run(ssh.ssh_argv(target, known, ["sh", "-c", RENAME_SCRIPT, "tac", child(cwd, name), child(cwd, new.strip())],
+                               mux=True), timeout=20)
+    if res.code == 5:
+        raise Invalid("같은 이름이 이미 있습니다.")
+    return done(res, "이름을 바꾸지 못했습니다")
+
+
+def delete(target: Target, known: Path, cwd: str, names: list[str]) -> ssh.Result:
+    """Remove the picked entries and what is inside them. A link is removed
+    itself, not followed, and other file systems mounted inside are left."""
+    if not names:
+        raise Invalid("지울 항목을 고르세요.")
+    paths = [child(cwd, n) for n in names]
+    return done(ssh.run(ssh.ssh_argv(target, known, ["rm", "-rf", "--one-file-system", "--", *paths], mux=True), timeout=120),
+                "지우지 못한 항목이 있습니다")
+
+
+def done(res: ssh.Result, failed: str) -> ssh.Result:
+    if res.code is None or res.code == 255:
+        title, text = ssh.OUTCOMES[res.outcome]
+        raise Invalid(f"{failed}: {title} · {text}")
+    if res.code != 0:
+        raise Invalid(f"{failed}: " + (res.stderr.strip().splitlines() or ["권한을 확인하세요"])[-1][-200:])
+    return res
 
 
 # ---- quick connect ----------------------------------------------------------
@@ -203,8 +240,17 @@ def import_config(home: Path) -> list[dict]:
         text = path.read_text(errors="replace")
     except OSError:
         return []
-    blocks, cur = [], None
+    return parse_config(text, home)
+
+
+def parse_config(text: str, home: Path) -> list[dict]:
+    from .sessions import group_name
+    blocks, cur, group = [], None, ""
     for raw in text.splitlines():
+        mark = re.match(r"#\s*TAC-Group:\s*(.+)", raw)    # written by TAC's own export
+        if mark:
+            group = mark[1].strip()[:40]
+            continue
         line = raw.split("#", 1)[0].strip()
         if not line:
             continue
@@ -215,9 +261,11 @@ def import_config(home: Path) -> list[dict]:
             if key == "host":
                 for alias in val.split():
                     if not re.search(r"[*?!]", alias):
-                        cur = {"alias": alias, "host": alias, "user": None, "port": 22, "key": None, "jump": None}
+                        cur = {"alias": alias, "host": alias, "user": None, "port": 22, "key": None, "jump": None,
+                               "grp": group}
                         blocks.append(cur)
                         break
+            group = ""
             continue
         if cur is None:
             continue
@@ -236,7 +284,7 @@ def import_config(home: Path) -> list[dict]:
     for b in blocks:
         try:
             item = {"name": ssh.check_name(b["alias"]), "host": ssh.check_host(b["host"]),
-                    "port": ssh.check_port(b["port"]), "user": ssh.check_user(b["user"] or getpass.getuser())}
+                    "port": ssh.check_port(b["port"]), "user": ssh.check_user(b["user"] or getpass.getuser()), "grp": group_name(b["grp"])}
         except Invalid:
             continue
         try:
@@ -248,7 +296,7 @@ def import_config(home: Path) -> list[dict]:
         # user@host or a chain is shown as a note instead.
         item["jump"], item["jump_note"] = None, None
         if b["jump"]:
-            if re.fullmatch(r"[A-Za-z0-9_.-]+", b["jump"]):
+            if re.fullmatch(r"[\w.-]+", b["jump"]):
                 item["jump"] = b["jump"]
             else:
                 item["jump_note"] = f"ProxyJump {b['jump']} 는 직접 연결할 수 없습니다. 등록 후 경유 호스트를 고르세요."
