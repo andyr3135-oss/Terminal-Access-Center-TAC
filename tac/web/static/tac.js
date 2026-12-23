@@ -122,12 +122,38 @@
       if (e.dataTransfer.files.length) { input.files = e.dataTransfer.files; go(); }
     });
   }
+  // Progress is only as fresh as the last answer. When TAC itself stops
+  // answering, keep the last figures and say when they were read.
+  const clock = (d) => d.toLocaleTimeString("ko-KR", { hour12: false });
+  const watcher = (box) => {
+    const note = box.querySelector("[data-lost]");
+    let last = new Date();
+    const say = (text) => { if (note.textContent !== text) note.textContent = text; note.hidden = false; };
+    return {
+      // The server asks the remote side over ssh first, so a slow answer is
+      // normal up to `limit`; a stopped server fails at once.
+      async ask(url, limit) {
+        const r = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(limit) });
+        if (r.status === 401) return null;
+        if (!r.ok) throw new Error(r.status);
+        return await r.json();
+      },
+      fresh() { last = new Date(); note.hidden = true; },
+      stale() { say(`원격에 도착한 크기를 읽지 못했습니다. 마지막 확인 ${clock(last)} 기준입니다. 다시 확인하고 있습니다.`); },
+      lost() { say(`TAC 서버에 연결하지 못했습니다. 마지막 확인 ${clock(last)} 기준이며 지금 전송 상태는 알 수 없습니다. 다시 연결하고 있습니다.`); },
+      ended() { say(`로그인이 끝났습니다. 마지막 확인 ${clock(last)} 기준입니다. TAC를 실행한 창에 나온 새 주소로 다시 여세요.`); },
+    };
+  };
   // Transfer list on the files page: live bars while anything is moving.
   const active = document.querySelector("[data-active]");
   if (active && active.querySelector("progress:not([hidden])")) {
+    const watch = watcher(active);
     const poll = async () => {
       try {
-        const { items } = await (await fetch(active.dataset.active, { cache: "no-store" })).json();
+        const answer = await watch.ask(active.dataset.active, 150000);
+        if (!answer) return watch.ended();
+        const { items } = answer;
+        let unknown = false;
         const live = new Set(items.map((i) => String(i.id)));
         let changed = false;
         active.querySelectorAll("li[data-tid]").forEach((li) => {
@@ -138,13 +164,19 @@
           const li = active.querySelector(`li[data-tid="${s.id}"]`);
           if (!li) { changed = true; continue; }
           const bar = li.querySelector("[data-bar]");
-          bar.hidden = false; if (s.size) { bar.max = s.size; bar.value = s.done || 0; }
-          li.querySelector("[data-line]").textContent = `${fmt(s.done)} / ${fmt(s.size)}${speed(s)}`;
+          bar.hidden = false; if (s.size) bar.max = s.size;
+          // An unread size is not zero: leave the last figures in place.
+          if (s.done == null && bar.value > 0) unknown = true;
+          else {
+            if (s.size) bar.value = s.done || 0;
+            li.querySelector("[data-line]").textContent = `${fmt(s.done)} / ${fmt(s.size)}${speed(s)}`;
+          }
           li.querySelector("[data-badge]").innerHTML = "";
           const b = document.createElement("span"); b.className = "badge info"; b.textContent = s.label; li.querySelector("[data-badge]").append(b);
         }
         if (changed) return location.reload();
-      } catch { /* retry */ }
+        if (unknown) watch.stale(); else watch.fresh();
+      } catch { watch.lost(); }
       setTimeout(poll, 1500);
     };
     setTimeout(poll, 700);
@@ -152,16 +184,24 @@
 
   const box = document.querySelector("[data-transfer]");
   if (box && box.dataset.live === "yes") {
+    const watch = watcher(box);
     const tick = async () => {
       try {
-        const s = await (await fetch(box.dataset.status, { cache: "no-store" })).json();
+        const s = await watch.ask(box.dataset.status, 90000);
+        if (!s) return watch.ended();
         const bar = box.querySelector("[data-bar]");
-        if (s.size) { bar.max = s.size; bar.value = s.done || 0; }
-        box.querySelector("[data-done]").textContent = fmt(s.done);
-        box.querySelector("[data-pct]").textContent = (s.size ? `${Math.floor(((s.done || 0) * 100) / s.size)}%` : "") + speed(s);
+        if (s.size) bar.max = s.size;
+        // An unread size is not zero: leave the last figures in place.
+        if (s.done == null && bar.value > 0) watch.stale();
+        else {
+          if (s.size) bar.value = s.done || 0;
+          box.querySelector("[data-done]").textContent = fmt(s.done);
+          box.querySelector("[data-pct]").textContent = (s.size ? `${Math.floor(((s.done || 0) * 100) / s.size)}%` : "") + speed(s);
+          watch.fresh();
+        }
         box.querySelector("[data-state]").textContent = s.label;
         if (!s.running && !["running", "verifying", "queued", "ready"].includes(s.state)) return location.reload();
-      } catch { /* server restarting: try again */ }
+      } catch { watch.lost(); }
       setTimeout(tick, 1000);
     };
     setTimeout(tick, 800);

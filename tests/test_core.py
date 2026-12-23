@@ -1,7 +1,12 @@
 """Offline tests: validation, argv construction, classification, host keys, store, transfer guards."""
 import os
 import shlex
+import shutil
+import signal
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -164,6 +169,34 @@ class StoreTest(unittest.TestCase):
             self.assertEqual(oct((Path(d) / "s/tac.sqlite3").stat().st_mode & 0o777), "0o600")
             st.delete_host(hid)
             self.assertEqual(st.checks(hid), [])
+
+
+
+class TiedProcess(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("setpriv"), "setpriv가 없는 환경")
+    def test_child_ends_when_tac_is_killed(self):
+        code = ("import subprocess, time; from tac.core.transfer import tied; "
+                "print(subprocess.Popen(tied(['sleep', '30'])).pid, flush=True); time.sleep(30)")
+        tac = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+        child = int(tac.stdout.readline())
+        time.sleep(0.3)
+        tac.send_signal(signal.SIGKILL)
+        tac.wait(5)
+        tac.stdout.close()
+
+        def gone():
+            try:
+                return Path(f"/proc/{child}/stat").read_text().rpartition(")")[2].split()[0] == "Z"
+            except OSError:
+                return True
+        until = time.monotonic() + 3
+        while not gone() and time.monotonic() < until:
+            time.sleep(0.05)
+        self.assertTrue(gone(), "전송 프로세스가 남아 있다")
+
+    def test_without_setpriv_runs_as_is(self):
+        with patch("tac.core.transfer.shutil.which", return_value=None):
+            self.assertEqual(transfer.tied(["sftp"]), ["sftp"])
 
 
 if __name__ == "__main__":

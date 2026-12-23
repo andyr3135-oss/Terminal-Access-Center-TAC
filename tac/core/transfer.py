@@ -245,6 +245,15 @@ def remote_sha(target: Target, known: Path, path: str) -> tuple[str | None, ssh.
     return (digest if digest and re.fullmatch(r"[0-9a-f]{64}", digest) else None), res
 
 
+def tied(argv: list[str]) -> list[str]:
+    """Run argv so that it ends when TAC ends, even if TAC is killed. Without
+    this sftp keeps sending while the restarted TAC says the transfer stopped,
+    and resuming puts a second writer on the same file. The parent-death signal
+    follows the thread that started the process; that thread waits for it."""
+    setpriv = shutil.which("setpriv")
+    return [setpriv, "--pdeathsig", "TERM", "--", *argv] if setpriv else argv
+
+
 MAX_ACTIVE = 2   # sftp processes at once; the rest wait in the queue
 
 
@@ -439,7 +448,7 @@ class Manager:
             except (OSError, ValueError) as e:   # Invalid is a ValueError
                 err = str(e)
             if not err and tid not in self.cancelled:
-                proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                proc = subprocess.Popen(tied(argv), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                         encoding="utf-8", errors="replace", env=ssh.clean_env())
                 with self.lock:
                     self.procs[tid] = proc

@@ -138,6 +138,7 @@ table.mini th, table.mini td { padding: 6px 8px; }
 .callout.ok { border-color: var(--success); background: var(--success-bg); }
 .callout.bad { border-color: var(--danger); background: var(--danger-bg); }
 .callout.warn { border-color: var(--warning); background: var(--warning-bg); }
+.callout.inset { margin: 14px 18px 4px; }
 .confirm { display: grid; gap: 10px; margin: 12px 0; }
 
 pre { margin: 0; overflow-x: auto; }

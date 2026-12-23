@@ -22,6 +22,7 @@
 <section class="panel" data-transfer="{{ t.id }}" data-status="{{ url_for('transfer_status', tid=t.id) }}" data-live="{{ 'yes' if running or t.state in ('running','verifying','queued','ready') else 'no' }}">
   <header><h2>진행</h2><span data-state>{{ state(t.state) }}</span></header>
   <div class="pad">
+    <p class="callout warn" data-lost role="status" hidden></p>
     <progress class="bar" max="{{ t.size or 1 }}" value="{{ t.done or 0 }}" data-bar aria-label="전송 진행률"></progress>
     <p class="nums"><b data-done>{{ size(t.done) }}</b> / {{ size(t.size) }} <span class="muted" data-pct>{{ ((t.done or 0) * 100 // t.size) if t.size else 0 }}%</span></p>
     {% if t.message %}<p class="callout {{ 'ok' if t.state == 'verified' else ('warn' if t.state == 'interrupted' else ('' if t.state in ('running','ready','queued','verifying') else 'bad')) }}" data-message>{{ t.message }}</p>{% endif %}

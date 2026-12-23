@@ -54,11 +54,14 @@
   const loop = async () => {
     while (!done) {
       try {
-        const r = await fetch(`${box.dataset.read}?pos=${pos}&wait=20`, { cache: "no-store" });
+        const r = await fetch(`${box.dataset.read}?pos=${pos}&wait=20`, { cache: "no-store", signal: AbortSignal.timeout(40000) });
+        // A restarted TAC no longer knows this login: asking again cannot help.
+        if (r.status === 401) { finish({ outcome: "closed", title: "로그인이 끝났습니다", advice: "TAC를 실행한 창에 나온 새 주소로 다시 여세요." }); return; }
         if (r.status === 404) { finish({ outcome: "closed", title: "세션 없음", advice: "이 터미널은 이미 닫혔습니다." }); return; }
+        if (!r.ok) throw new Error(r.status);
         const s = await r.json();
         if (s.data) term.write(fromB64(s.data));
-        if (pos === 0 || state.textContent === "연결 중") { state.textContent = "연결됨"; state.className = "badge ok"; }
+        if (pos === 0 || state.textContent === "연결 중" || state.textContent === "재연결 중") { state.textContent = "연결됨"; state.className = "badge ok"; }
         pos = s.pos;
         if (s.closed) { finish(s); return; }
       } catch {

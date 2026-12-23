@@ -74,7 +74,7 @@
 
 <section class="panel" data-active="{{ url_for('transfers_active') }}" data-transfer-base="{{ url_for('transfers') }}">
   <header><h2>이 대상의 전송</h2><a href="{{ url_for('transfers') }}">전체</a></header>
-  {% if recent %}<ul class="list">{% for t in recent %}
+  {% if recent %}<p class="callout warn inset" data-lost role="status" hidden></p><ul class="list">{% for t in recent %}
     <li data-tid="{{ t.id }}"><a href="{{ url_for('transfer', tid=t.id) }}"><span>{{ '↑' if t.direction == 'upload' else '↓' }} {{ t.remote.split('/')[-1] }}{{ '/' if t.kind == 'folder' }}</span><small data-line>{{ size(t.size) }}</small></a>
       <span class="actions">{% if t.state == 'verified' and t.direction == 'download' %}<a class="button small" href="{{ url_for('transfer_file', tid=t.id) }}">저장</a>{% endif %}<span data-badge>{{ state(t.state) }}</span></span>
       <progress class="bar thin" max="{{ t.size or 1 }}" value="{{ t.done or 0 }}" {% if t.state not in ('running','queued','ready','verifying') %}hidden{% endif %} data-bar></progress></li>
