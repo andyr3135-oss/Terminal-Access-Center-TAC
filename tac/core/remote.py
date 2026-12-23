@@ -44,7 +44,8 @@ def listdir(target: Target, known: Path, path: str = "") -> tuple[str, list[Entr
     path = (path or "").strip()
     if len(path) > 1024 or "\0" in path or "\n" in path:
         raise Invalid("원격 경로가 올바르지 않습니다.")
-    res = ssh.run(ssh.ssh_argv(target, known, ["sh", "-c", LIST_SCRIPT, "sh", path]), timeout=20)
+    res = ssh.run(ssh.ssh_argv(target, known, ["sh", "-c", LIST_SCRIPT, "sh", path]), timeout=20,
+                  limit=ssh.LISTING_LIMIT)
     if res.code == 3:
         raise Invalid("그 폴더로 들어갈 수 없습니다. 폴더가 없거나 권한이 없습니다.")
     if res.code == 4:
@@ -54,7 +55,10 @@ def listdir(target: Target, known: Path, path: str = "") -> tuple[str, list[Entr
         raise Invalid(f"{title} · {text}")
     cwd, _, rest = res.stdout.partition("\n")
     entries = []
-    for rec in rest.split("\0"):
+    records = rest.split("\0")
+    if res.cut:
+        records.pop()   # the last name may be incomplete
+    for rec in records:
         bits = rec.split("\t", 5)
         if len(bits) != 6:
             continue
@@ -66,7 +70,7 @@ def listdir(target: Target, known: Path, path: str = "") -> tuple[str, list[Entr
         except ValueError:
             continue
     entries.sort(key=lambda e: (e.kind != "dir", e.name.startswith("."), e.name.lower()))
-    truncated = len(entries) > LIST_LIMIT
+    truncated = res.cut or len(entries) > LIST_LIMIT
     return cwd.strip() or "/", entries[:LIST_LIMIT], res, truncated
 
 

@@ -26,7 +26,8 @@ from pathlib import Path
 from . import ssh
 from .ssh import Invalid, Target
 
-UNSAFE = re.compile(r'[\x00-\x1f\x7f"\\*?\[\]]')
+# Characters sftp batch quoting cannot carry, plus names that are not valid UTF-8.
+UNSAFE = re.compile('[\x00-\x1f\x7f"\\\\*?\\[\\]\ufffd\ud800-\udfff]')
 STATES = {
     "ready": "준비", "queued": "대기열", "running": "전송 중", "interrupted": "중단됨", "failed": "실패",
     "verifying": "검증 중", "verified": "검증 완료", "mismatch": "해시 불일치",
@@ -122,12 +123,14 @@ def local_tree(root: Path) -> Tree:
 
 def remote_tree(target: Target, known: Path, path: str) -> Tree | None:
     """None if the folder does not exist; Invalid if the server is not reachable."""
-    res = ssh.run(ssh.ssh_argv(target, known, ["sh", "-c", TREE_SCRIPT, "tac", path]), timeout=60)
+    res = ssh.run(ssh.ssh_argv(target, known, ["sh", "-c", TREE_SCRIPT, "tac", path]), timeout=60, limit=ssh.LISTING_LIMIT)
     if res.code is None or res.code == 255:
         title, text = ssh.OUTCOMES[res.outcome]
         raise Invalid(f"{title} · {text}")
     if res.code == 3:
         return None
+    if res.cut:
+        raise Invalid("원격 폴더의 목록이 너무 큽니다. 하위 폴더별로 나눠 주세요.")
     dirs, files, skipped = [], {}, []
     for item in res.stdout.split("\0"):
         kind, _, rest = item.partition("\t")
@@ -136,11 +139,32 @@ def remote_tree(target: Target, known: Path, path: str) -> Tree | None:
             continue
         if kind == "d":
             dirs.append(rel)
-        elif kind == "f":
+        elif kind == "f" and size.isascii() and size.isdigit():
             files[rel] = int(size)
         else:
             skipped.append(rel)
     return Tree(dirs, files, skipped)
+
+
+def check_download(tree: Tree) -> Tree:
+    """The list comes from the server, which may be hostile or taken over: a
+    name must stay inside the download folder and inside its quotes. The folder
+    is listed again on every run, so every list is checked, not only the first."""
+    names = [*tree.dirs, *tree.files]
+    if len(tree.files) > FOLDER_LIMIT:
+        raise Invalid(f"폴더 안 파일이 {FOLDER_LIMIT}개를 넘습니다. 하위 폴더별로 받으세요.")
+    bad = [r for r in names if UNSAFE.search(r) or any(p in ("", ".", "..") for p in r.split("/"))]
+    if bad:
+        raise Invalid("받을 수 없는 이름이 있습니다(따옴표·역슬래시·* ? [ ]·상위 폴더): " + ", ".join(ascii(r)[1:81] for r in bad[:3]))
+    return tree
+
+
+def quoted(path: str) -> str:
+    """One argument of an sftp batch line. A quote or a line break would start
+    a new command, and `!` runs programs on this PC."""
+    if UNSAFE.search(path):
+        raise Invalid("전송할 수 없는 문자가 경로에 있습니다.")
+    return f'"{path}"'
 
 
 def local_sums(root: Path, rels) -> dict[str, str]:
@@ -148,8 +172,9 @@ def local_sums(root: Path, rels) -> dict[str, str]:
 
 
 def remote_sums(target: Target, known: Path, path: str) -> tuple[dict[str, str] | None, ssh.Result]:
-    res = ssh.run(ssh.ssh_argv(target, known, ["sh", "-c", SUMS_SCRIPT, "tac", path]), timeout=1800)
-    if res.code != 0:
+    res = ssh.run(ssh.ssh_argv(target, known, ["sh", "-c", SUMS_SCRIPT, "tac", path]), timeout=1800,
+                  limit=ssh.LISTING_LIMIT)
+    if res.code != 0 or res.cut:
         return None, res
     out = {}
     for line in res.stdout.splitlines():
@@ -171,8 +196,8 @@ def plan_folder(direction: str, local: str, remote: str, src: Tree, have: dict[s
     lines, counts = [], {"new": 0, "resume": 0, "skip": 0}
     if direction == "upload":
         # '-' lets the batch go on when the folder is already there.
-        lines.append(f'-mkdir "{remote}"')
-        lines += [f'-mkdir "{remote}/{d}"' for d in src.dirs]
+        lines.append(f"-mkdir {quoted(remote)}")
+        lines += [f"-mkdir {quoted(f'{remote}/{d}')}" for d in src.dirs]
     for rel, size in sorted(src.files.items()):
         got = have.get(rel)
         if not fresh and got == size:
@@ -181,17 +206,17 @@ def plan_folder(direction: str, local: str, remote: str, src: Tree, have: dict[s
         part = "-a " if not fresh and got is not None and got < size else ""
         counts["resume" if part else "new"] += 1
         if direction == "upload":
-            lines.append(f'put {part}"{local}/{rel}" "{remote}/{rel}"')
+            lines.append(f"put {part}{quoted(f'{local}/{rel}')} {quoted(f'{remote}/{rel}')}")
         else:
-            lines.append(f'get {part}"{remote}/{rel}" "{local}/{rel}"')
+            lines.append(f"get {part}{quoted(f'{remote}/{rel}')} {quoted(f'{local}/{rel}')}")
     return "".join(l + "\n" for l in lines), counts
 
 
 def batch(direction: str, local: str, remote: str, resume: bool) -> str:
     flag = "-a " if resume else ""
     if direction == "upload":
-        return f'put {flag}"{local}" "{remote}"\n'
-    return f'get {flag}"{remote}" "{local}"\n'
+        return f"put {flag}{quoted(local)} {quoted(remote)}\n"
+    return f"get {flag}{quoted(remote)} {quoted(local)}\n"
 
 
 def remote_stat(target: Target, known: Path, path: str, strict: bool = False) -> tuple[str, int] | None:
@@ -318,11 +343,7 @@ class Manager:
         tree = remote_tree(self.target(host), self.known, remote)
         if tree is None:
             raise Invalid("원격 폴더를 찾을 수 없습니다.")
-        if len(tree.files) > FOLDER_LIMIT:
-            raise Invalid(f"폴더 안 파일이 {FOLDER_LIMIT}개를 넘습니다. 하위 폴더별로 받으세요.")
-        bad = [r for r in [*tree.dirs, *tree.files] if UNSAFE.search(r)]
-        if bad:
-            raise Invalid("받을 수 없는 이름이 있습니다(따옴표·역슬래시·* ? [ ]): " + ", ".join(bad[:3]))
+        check_download(tree)
         if not tree.files:
             raise Invalid("받을 파일이 없는 폴더입니다.")
         dest = self.downloads() / f"{host['id']}-{Path(remote).name}"
@@ -396,6 +417,7 @@ class Manager:
             src = remote_tree(t, self.known, row["remote"])
             if src is None:
                 raise Invalid("원격 폴더가 사라졌습니다.")
+            check_download(src)
             for d in ["", *src.dirs]:
                 (local / d).mkdir(parents=True, exist_ok=True)
             have = {} if fresh else local_tree(local).files
@@ -414,11 +436,11 @@ class Manager:
         try:
             try:
                 script = self._plan(row, t, resume)
-            except (Invalid, OSError) as e:
+            except (OSError, ValueError) as e:   # Invalid is a ValueError
                 err = str(e)
             if not err and tid not in self.cancelled:
                 proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                        text=True, env=ssh.clean_env())
+                                        encoding="utf-8", errors="replace", env=ssh.clean_env())
                 with self.lock:
                     self.procs[tid] = proc
                 if tid in self.cancelled:

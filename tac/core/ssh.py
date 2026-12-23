@@ -23,6 +23,7 @@ USER = re.compile(r"^[a-z_][a-z0-9_.-]{0,31}$")
 NAME = re.compile(r"^[^\x00-\x1f\x7f]{1,40}$")
 TIMEOUT = 8          # ConnectTimeout for checks, seconds
 OUTPUT_LIMIT = 64 * 1024
+LISTING_LIMIT = 8 << 20   # file lists and hash lists: 5000 files need far more than 64 KiB
 
 
 class Invalid(ValueError):
@@ -233,21 +234,23 @@ class Result:
     stdout: str
     stderr: str
     seconds: float
+    cut: bool = False    # stdout was longer than the limit
 
     @property
     def outcome(self) -> str:
         return classify(self.code, self.stderr)
 
 
-def run(argv: list[str], timeout: float, stdin: str | None = None) -> Result:
+def run(argv: list[str], timeout: float, stdin: str | None = None, limit: int = OUTPUT_LIMIT) -> Result:
     start = time.monotonic()
     try:
-        done = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=timeout,
+        done = subprocess.run(argv, input=stdin, capture_output=True, timeout=timeout,
+                              encoding="utf-8", errors="replace",   # names on the server may use another encoding
                               env=clean_env(), check=False)
         code, out, err = done.returncode, done.stdout, done.stderr
     except subprocess.TimeoutExpired as e:
         code, out, err = None, _text(e.stdout), _text(e.stderr) + "\n(TAC 제한 시간 초과)"
-    return Result(argv, code, out[:OUTPUT_LIMIT], err[:OUTPUT_LIMIT], round(time.monotonic() - start, 3))
+    return Result(argv, code, out[:limit], err[:OUTPUT_LIMIT], round(time.monotonic() - start, 3), len(out) > limit)
 
 
 def _text(v) -> str:
