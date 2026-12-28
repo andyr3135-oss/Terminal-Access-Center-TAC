@@ -1,4 +1,5 @@
 """Offline tests: validation, argv construction, classification, host keys, store, transfer guards."""
+import json
 import os
 import shlex
 import shutil
@@ -14,6 +15,25 @@ from unittest.mock import patch
 from tac.core import ssh, transfer
 from tac.core.ssh import Invalid, Target
 from tac.core.store import Store
+
+
+class Share(unittest.TestCase):
+    def test_list_for_plac_follows_every_change(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = Store(Path(d) / "tac.sqlite3")
+            file = Path(d) / "servers.json"
+            read = lambda: json.loads(file.read_text())["servers"]
+            self.assertEqual(read(), [])
+            gate = st.add_host(name="gate", host="192.0.2.1", port=22, user="ops", key="/home/x/.ssh/id")
+            inner = st.add_host(name="db", host="10.0.0.5", port=2222, user="ops", jump_id=gate)
+            self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(read()[1], {"id": inner, "name": "db", "host": "10.0.0.5", "port": 2222, "user": "ops", "key": None,
+                                         "jump": gate, "alias": "tac-via-192.0.2.1-22-10.0.0.5-2222"})
+            st.update_host(gate, name="gate-2")
+            self.assertEqual(read()[0]["name"], "gate-2")
+            st.delete_host(inner)
+            self.assertEqual([s["name"] for s in read()], ["gate-2"])
+            self.assertEqual([p.name for p in Path(d).glob("servers.*")], ["servers.json"])
 
 
 class Validation(unittest.TestCase):

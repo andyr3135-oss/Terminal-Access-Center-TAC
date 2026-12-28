@@ -56,6 +56,7 @@ def main():
     port = free_port(args.port)
     server = make_server("127.0.0.1", port, app, threaded=True)
     url = f"http://127.0.0.1:{port}/enter/{token}"
+    app.extensions["tac"]["link"].start(port)
     print("PTAC 준비 완료 · 종료하려면 Ctrl+C", flush=True)
     print(f"  {url}\n  (이 주소는 이 PC 전용 입장권입니다. 다른 사람과 공유하지 마세요.)", flush=True)
     if not args.no_browser and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):

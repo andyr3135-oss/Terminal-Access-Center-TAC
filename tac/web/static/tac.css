@@ -105,9 +105,9 @@ button:disabled { opacity: 0.42; cursor: not-allowed; filter: none; } .button.di
 .iconb:hover:not(:disabled), .iconb[aria-pressed=true] { color: var(--text); background: var(--hover); }
 .star[aria-pressed=true] { color: var(--warning); background: transparent; } .star[aria-pressed=true] .i { fill: currentColor; } .star:not([aria-pressed=true]) { opacity: .55; }
 .actions { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }
-input[type=text], input[type=search], input[type=number], input:not([type]), select { min-height: var(--ctl); padding: 0 10px; border: 1px solid var(--control-border); border-radius: var(--radius-sm); background: var(--background); color: var(--text); font: 13.5px var(--sans); max-width: 100%; }
+input[type=text], input[type=password], input[type=search], input[type=number], input:not([type]), select, textarea { min-height: var(--ctl); padding: 0 10px; border: 1px solid var(--control-border); border-radius: var(--radius-sm); background: var(--background); color: var(--text); font: 13.5px var(--sans); max-width: 100%; }
 input::placeholder { color: var(--muted); opacity: .8; }
-input:focus-visible, select:focus-visible { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); border-radius: var(--radius-sm); }
+input:focus-visible, select:focus-visible, textarea:focus-visible { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); border-radius: var(--radius-sm); }
 input[type=checkbox], input[type=radio] { vertical-align: middle; width: 14px; height: 14px; margin: 0; accent-color: var(--primary); }
 .lead-i { position: relative; } .lead-i input { width: 100%; padding-left: 32px; }
 
@@ -262,6 +262,13 @@ progress.bar.thin { height: 4px; flex-basis: 100%; }
 .tile:last-child { border-bottom: 0; } .tile > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; } .tile > .i { color: var(--muted); } .tile b { font-weight: 600; } .tile .num { font-size: 12px; color: var(--muted); }
 .tile:hover, .tile:focus-visible { background: var(--selection); box-shadow: none; }
 .keys { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 16px; margin-top: 6px; font-size: 12.5px; color: var(--muted); } .keys kbd, .keylist kbd { padding: 1px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--raised); color: var(--text); font-size: 11px; margin-right: 5px; }
+
+/* ---- work on a PIOC ticket ---- */
+.ticketbar { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 3px 6px 3px 10px; background: var(--raised); color: var(--text); border-bottom: 1px solid var(--border); font-size: 13px; }
+.ticketbar b { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; } .ticketbar button, .ticketbar a.button { flex: 0 0 auto; }
+.tkno { font: 600 12.5px var(--mono); color: var(--accent-text); } .tk { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; } .tk b { margin-right: auto; }
+.facts { display: grid; gap: 8px; margin: 0; } .facts > div { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 10px; } .facts dt { color: var(--muted); overflow-wrap: anywhere; } .facts dd { margin: 0; }
+.leftmost { margin-right: auto; } .report { display: grid; gap: 12px; margin-top: 12px; } .report textarea { width: 100%; padding: 8px 10px; resize: vertical; line-height: 1.6; } .report .flash { margin: 0; }
 
 /* ---- two-pane files ---- */
 .fm { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--background); } .page.filespage { overflow: hidden; } .filespage > .fm { flex: 1; }

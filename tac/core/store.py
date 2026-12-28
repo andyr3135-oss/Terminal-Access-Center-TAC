@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import tempfile
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -50,6 +51,7 @@ class Store:
         finally:
             con.close()
         os.chmod(self.path, 0o600)
+        self.share()
 
     @staticmethod
     def _migrate(con):
@@ -113,12 +115,31 @@ class Store:
 
     def add_host(self, **f) -> int:
         try:
-            return self.x("insert into hosts(name,host,port,user,key,note,created,jump_id,grp) values(?,?,?,?,?,?,?,?,?)",
-                          (f["name"], f["host"], f["port"], f["user"], f.get("key"), f.get("note", ""), now(),
-                           f.get("jump_id"), f.get("grp", "")))
+            hid = self.x("insert into hosts(name,host,port,user,key,note,created,jump_id,grp) values(?,?,?,?,?,?,?,?,?)",
+                         (f["name"], f["host"], f["port"], f["user"], f.get("key"), f.get("note", ""), now(),
+                          f.get("jump_id"), f.get("grp", "")))
         except sqlite3.IntegrityError:
             from .ssh import Invalid
             raise Invalid("같은 호스트·포트·사용자·경유 조합이 이미 등록되어 있습니다.") from None
+        self.share()
+        return hid
+
+    def share(self) -> None:
+        """servers.json: the registered servers, for PLAC on the same PC to watch.
+        Paths of keys only. PLAC also reads the known_hosts file next to it."""
+        rows = self.q("select id, name, host, port, user, key, jump_id from hosts order by id")
+        by_id = {r["id"]: r for r in rows}
+        out = [{**{k: r[k] for k in ("id", "name", "host", "port", "user", "key")}, "jump": r["jump_id"] if r["jump_id"] in by_id else None,
+                "alias": self.target(r).known_name if r["jump_id"] in by_id else None}
+               for r in rows if not r["jump_id"] or r["jump_id"] in by_id]
+        fd, temp = tempfile.mkstemp(prefix="servers.", dir=self.path.parent)      # 0600
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump({"schema": 1, "servers": out}, f, ensure_ascii=False)
+            os.replace(temp, self.path.parent / "servers.json")
+        except BaseException:
+            os.unlink(temp)
+            raise
 
     def find_host(self, host, port, user, jump_id=None):
         rows = self.q("select * from hosts where host=? and port=? and user=? and coalesce(jump_id,0)=?",
@@ -153,6 +174,7 @@ class Store:
             except sqlite3.IntegrityError:
                 from .ssh import Invalid
                 raise Invalid("같은 호스트·포트·사용자·경유 조합이 이미 등록되어 있습니다.") from None
+            self.share()
 
     def touch_host(self, hid: int):
         self.x("update hosts set used=? where id=?", (now(), hid))
@@ -171,6 +193,7 @@ class Store:
 
     def delete_host(self, hid: int):
         self.x("delete from hosts where id=?", (hid,))
+        self.share()
 
     def add_check(self, hid, outcome, seconds, detail):
         self.x("insert into checks(host_id,at,outcome,seconds,detail) values(?,?,?,?,?)",

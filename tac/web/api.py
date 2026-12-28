@@ -13,6 +13,7 @@ from pathlib import Path
 
 from flask import Response, abort, jsonify, request, url_for
 
+from tac.core.link import look_command
 from tac.core import local, prefs, remote, sessions, ssh
 from tac.core.ssh import Invalid
 from tac.core.transfer import CONFLICTS, STATES, UNSAFE, Skipped
@@ -58,10 +59,16 @@ def register(app, ctx):
         return sorted((host_json(h, by_id) for h in rows), key=lambda h: (h["group"] == "", h["group"].lower(), h["name"].lower()))
 
     def session_json(s) -> dict:
-        return {"sid": s.id, "hid": s.hid, "label": s.label}
+        return {"sid": s.id, "hid": s.hid, "label": s.label, "work": s.work}
+
+    def work_json(w) -> dict:
+        return {**{k: w[k] for k in ("id", "ticket", "title", "rank", "service", "hid", "state")},
+                "check": look_command(w["service"]),
+                "url": url_for("ticket_server", wid=w["id"])}
 
     def workspace_state() -> dict:
-        return {"hosts": host_list(), "sessions": [session_json(s) for s in terms.live(ctx.owner())], "prefs": prefs.load(store)}
+        works = store.q("select * from works where julianday(created) > julianday('now', '-7 days') order by rowid desc limit 100")
+        return {"works": [work_json(w) for w in works], "hosts": host_list(), "sessions": [session_json(s) for s in terms.live(ctx.owner())], "prefs": prefs.load(store)}
 
     ctx.host_list, ctx.workspace_state = host_list, workspace_state
 
@@ -97,8 +104,9 @@ def register(app, ctx):
     def api_open():
         b = body()
         h = ctx.host_or_404(b.get("hid") if isinstance(b.get("hid"), int) else 0)
+        work = ctx.link.work(b.get("work"))
         try:
-            s = ctx.open_shell(h, "shell", *size(b))
+            s = ctx.open_shell(h, "shell", *size(b), work=work)
         except NeedsHost as e:
             return jsonify(error=str(e), url=url_for("host", hid=h["id"]) + "#hostkey"), 409
         return jsonify(session_json(s))
@@ -114,6 +122,13 @@ def register(app, ctx):
             ctx.start_scan(hid, h)
             return jsonify(hid=hid, url=url_for("host", hid=hid) + "#hostkey", hosts=host_list())
         return jsonify(hid=hid, hosts=host_list())
+
+    @app.post("/api/works/<wid>/result")
+    def api_result(wid):
+        w, b = ctx.link.work(wid) or abort(404), body()
+        got = ctx.link.result(w, b.get("id"), b.get("note"), b.get("done"))
+        store.log("PIOC 해결 보고" if b["done"] else "PIOC 작업 메모", f"#{w['ticket']:04d}", "", "ok")
+        return jsonify(got)
 
     @app.post("/term/poll")
     def term_poll():

@@ -8,6 +8,7 @@
   const { el, icon, api, ask, menu, toast, sheet, when, hostMenu, hostMatches, hostWords, mountTree, mountOmni, toggleList, mountFiles } = window.tac;
   const first = JSON.parse(document.querySelector("[data-work-state]").textContent);
   let hosts = first.hosts, prefs = first.prefs;
+  const works = new Map(first.works.map((w) => [w.id, w]));
   const hostOf = (id) => hosts.find((h) => h.id === id);
   const stage = root.querySelector("[data-stage]"), tabbar = root.querySelector("[data-tabs]");
   const KEEP = "tac-work";
@@ -41,7 +42,7 @@
   // -- one terminal -------------------------------------------------------------
   // state: idle (never connected here), opening, live, lost, done
   class Pane {
-    constructor(hid, label) {
+    constructor(hid, label, work) {
       this.hid = hid; this.label = label || hostOf(hid)?.name || "터미널"; this.state = "idle"; this.pos = 0; this.cwd = "";
       this.chain = Promise.resolve(); this.pending = [];
       this.dot = el("span.pdot"); this.badge = el("span.pstate", { "data-term-state": "" }, "대기");
@@ -51,9 +52,22 @@
         el("span.ptools", {},
           el("button.iconb", { type: "button", title: "이 창에 다시 접속 (Ctrl+Shift+R)", "aria-label": "다시 접속", onclick: () => this.reconnect() }, icon("again")),
           el("button.iconb", { type: "button", title: "창 닫기 (Alt+Shift+W)", "aria-label": "창 닫기", "data-term-close": "", onclick: () => closePane(this) }, icon("x"))));
-      this.el = el("section.pane", { "aria-label": `${this.label} 터미널` }, this.bar, this.screen, this.end);
+      this.ticket = el("div.ticketbar", { hidden: true });
+      this.el = el("section.pane", { "aria-label": `${this.label} 터미널` }, this.bar, this.ticket, this.screen, this.end);
+      this.setWork(work);
       this.el.addEventListener("focusin", () => focusPane(this, false));
       this.el.addEventListener("pointerdown", () => focusPane(this, false));
+    }
+    /** The PIOC ticket this terminal is for. */
+    setWork(id) {
+      const w = works.get(id);
+      this.work = w?.id;
+      this.ticket.hidden = !w;
+      if (!w) return;
+      this.ticket.replaceChildren(el("span.tkno", {}, `#${String(w.ticket).padStart(4, "0")}`), el("b", { title: w.title }, w.title),
+        w.check ? el("button.small", { type: "button", title: `${w.check}  (Enter는 직접 누릅니다)`, onclick: () => { if (this.live && this.term) { this.term.paste(w.check); this.term.focus(); } } }, "상태 명령 넣기") : null,
+        el("a.button.small", { href: w.url }, "서버 바꾸기"),
+        w.state === "done" ? el("span.badge.ok", {}, "해결 보고함") : el("button.small.primary", { type: "button", onclick: () => report(w) }, "처리 결과"));
     }
     get live() { return this.state === "live" || this.state === "lost" || this.state === "opening"; }
     /** xterm measures its cell, so it opens when the pane is first on screen. */
@@ -106,7 +120,7 @@
       if (this.live) return;
       this.mount(); this.end.hidden = true; this.show("opening", "연결 중", "wait");
       try {
-        const s = await api("/api/sessions", { hid: this.hid, cols: this.term.cols, rows: this.term.rows });
+        const s = await api("/api/sessions", { hid: this.hid, work: this.work, cols: this.term.cols, rows: this.term.rows });
         if (this.gone) return void api(`/term/${s.sid}/close`, {}).catch(() => {});
         this.attach(s.sid);
         const h = hostOf(this.hid); if (h) { h.used = new Date().toISOString(); tree.draw(); }
@@ -145,6 +159,32 @@
     }
     dispose() { this.gone = true; this.term?.dispose(); this.el.remove(); }
   }
+
+  // What was done goes to the PIOC ticket. The text stays in the box until PIOC has it.
+  const report = (w) => {
+    let id, sent;
+    const text = el("textarea", { rows: 6, maxLength: 2000, required: true, "aria-label": "처리 내용", placeholder: "원인과 조치" });
+    const said = el("p.flash.error", { role: "alert", hidden: true }), back = document.activeElement;
+    const send = async (done) => {
+      // The same words again are the same report: PIOC may have it although the answer was lost.
+      if (sent !== `${done}${text.value}`) { sent = `${done}${text.value}`; id = crypto.randomUUID().replaceAll("-", ""); }
+      for (const b of box.querySelectorAll("button")) b.disabled = true;
+      try {
+        const r = await api(`/api/works/${w.id}/result`, { id, note: text.value, done });
+        if (done) { for (const x of works.values()) if (x.ticket === w.ticket) x.state = "done"; for (const p of panes()) if (p.work) p.setWork(p.work); }
+        box.close(); toast(done ? `해결로 보고했습니다. PIOC 상태: ${r.status}` : "작업 메모를 남겼습니다.");
+      } catch (x) { said.textContent = x.message; said.hidden = false; }
+      for (const b of box.querySelectorAll("button")) b.disabled = false;
+    };
+    text.addEventListener("input", () => { said.hidden = true; });
+    const box = el("dialog.ask", { "aria-label": "처리 결과" }, el("h2", {}, `처리 결과 · #${String(w.ticket).padStart(4, "0")}`), el("div.report", {}, text, said),
+      el("div.actions", {}, el("button.ghost", { type: "button", onclick: () => box.close() }, "취소"), el("button", { type: "button", onclick: () => send(false) }, "메모만 남기기"),
+        el("button.primary", { type: "button", onclick: () => send(true) }, "해결로 보고")));
+    box.addEventListener("keydown", (e) => e.stopPropagation());
+    box.addEventListener("close", () => { box.remove(); back?.focus?.(); });
+    (document.fullscreenElement || document.body).append(box);
+    box.showModal(); text.focus();
+  };
 
   // -- one poll for all terminals --------------------------------------------------
   let abort = null, wake = null, over = false;
@@ -303,7 +343,7 @@
   const duplicate = (t) => {
     if (t.kind === "files") return show(addTab({ kind: "files", hid: t.hid, path: t.path, title: t.title }, t));
     if (t.kind === "start") return newTab();
-    const tree = copyTree(t.tree, (p) => { const q = new Pane(p.hid); q.auto = true; return q; });
+    const tree = copyTree(t.tree, (p) => { const q = new Pane(p.hid, null, p.work); q.auto = true; return q; });
     show(addTab({ kind: "term", title: t.title, tree, focus: leaves(tree)[0] }, t));
   };
   const tabMenu = (t, x, y) => {
@@ -342,7 +382,7 @@
   const split = (dir, hid) => {
     const p = current(), t = active;
     if (!p) return;
-    const q = new Pane(hid || p.hid); q.auto = true;
+    const q = new Pane(hid || p.hid, null, hid ? null : p.work); q.auto = true;
     const put = (n) => n.pane === p ? { dir, ratio: 0.5, a: { pane: p }, b: { pane: q } } : n.pane ? n : { ...n, a: put(n.a), b: put(n.b) };
     t.tree = put(t.tree); t.focus = q; layout(t); show(t);
   };
@@ -459,20 +499,20 @@
   const booted = new Promise((ok) => { boot = ok; });
   const save = () => {
     if (!ready) return;
-    const tree = (n) => n.pane ? { hid: n.pane.hid, sid: n.pane.sid || n.pane.wants } : { dir: n.dir, ratio: n.ratio, a: tree(n.a), b: tree(n.b) };
+    const tree = (n) => n.pane ? { hid: n.pane.hid, sid: n.pane.sid || n.pane.wants, work: n.pane.work } : { dir: n.dir, ratio: n.ratio, a: tree(n.a), b: tree(n.b) };
     localStorage.setItem(KEEP, JSON.stringify({ active: tabs.indexOf(active), tabs: tabs.map((t) => ({ kind: t.kind, title: t.title, hid: t.hid, path: t.path, tree: t.tree && tree(t.tree) })) }));
   };
   const restore = () => {
     let kept = {};
     try { kept = JSON.parse(localStorage.getItem(KEEP)) || {}; } catch { /* unreadable: start empty */ }
-    const live = new Map(first.sessions.map((s) => [s.sid, s])), wanted = new URLSearchParams(location.search).get("open");
-    const attach = (s) => { live.delete(s.sid); const p = new Pane(s.hid, s.label.replace(/^셸 · /, "")); p.wants = s.sid; return p; };
+    const live = new Map(first.sessions.map((s) => [s.sid, s])), asked = new URLSearchParams(location.search), wanted = asked.get("open"), job = works.get(asked.get("ticket"));
+    const attach = (s) => { live.delete(s.sid); const p = new Pane(s.hid, s.label.replace(/^셸 · /, ""), s.work); p.wants = s.sid; return p; };
     const tree = (n) => {
       if (!n) return null;
       if (n.dir) { const a = tree(n.a), b = tree(n.b); return a && b ? { dir: n.dir === "down" ? "down" : "right", ratio: Number(n.ratio) || 0.5, a, b } : a || b; }
       if (live.has(n.sid)) return { pane: attach(live.get(n.sid)) };
       if (prefs.restore === "off" || !hostOf(n.hid)) return null;
-      const p = new Pane(n.hid); p.auto = prefs.restore === "connect"; return { pane: p };
+      const p = new Pane(n.hid, null, n.work); p.auto = prefs.restore === "connect"; return { pane: p };
     };
     let pick = null;
     (Array.isArray(kept.tabs) ? kept.tabs : []).forEach((t, i) => {
@@ -486,6 +526,11 @@
       for (const t of tabs) for (const p of leaves(t.tree)) if (p.wants === wanted) { pick = t; t.focus = p; }
       history.replaceState(null, "", "/work");
     }
+    if (job?.hid) {      // sent here by a PIOC ticket: its open terminal, or a new one
+      for (const t of tabs) for (const p of leaves(t.tree)) if (p.wants && p.hid === job.hid && works.get(p.work)?.ticket === job.ticket) { pick = t; t.focus = p; p.setWork(job.id); }
+      if (!pick || !leaves(pick.tree).some((p) => p.work === job.id)) { const p = new Pane(job.hid, null, job.id); p.auto = true; pick = addTab(termTab(p), null); }
+    }
+    if (asked.has("ticket")) history.replaceState(null, "", "/work");
     ready = true;
     // Terminals still running elsewhere in the layout show their state without being opened.
     for (const p of panes()) if (p.wants) { p.state = "live"; p.dot.className = "pdot on"; }

@@ -1,0 +1,21 @@
+{% extends "base.html" %}{% from "icons.html" import ico %}
+{% block title %}요청 #{{ '%04d'|format(w.ticket) }}{% endblock %}
+{% block path %}<h1>접속할 서버</h1>{% endblock %}
+{% block body %}
+<form class="panel form narrow" method="post">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <div class="tk"><span class="tkno">#{{ '%04d'|format(w.ticket) }}</span><b>{{ w.title }}</b><span class="badge {{ 'bad' if w.rank == 'P1' else 'warn' if w.rank == 'P2' else 'muted' }}">{{ w.rank }}</span></div>
+  {% if w.server %}<p class="mono">{{ w.server }}{% if w.service %} · {{ w.service|target_name }}{% endif %}</p>{% endif %}
+  {% if hosts %}
+  <label>서버<select name="hid" required>
+    <option value="">고르세요</option>
+    {% for h in hosts %}<option value="{{ h.id }}" {% if h.id == picked %}selected{% endif %}>{{ h.name }} · {{ h.addr }}</option>{% endfor %}
+  </select></label>
+  {% if w.server %}<p>다음부터 {{ w.server }} 요청은 이 서버로 바로 접속합니다.</p>{% endif %}
+  <div class="actions foot"><a class="button" href="{{ url_for('new_host') }}">{{ ico('plus') }}대상 등록</a><button class="primary">접속</button></div>
+  {% else %}
+  <p>등록한 대상이 없습니다. 서버를 등록한 뒤 PIOC에서 다시 누르세요.</p>
+  <div class="actions foot"><a class="button primary" href="{{ url_for('new_host') }}">{{ ico('plus') }}대상 등록</a></div>
+  {% endif %}
+</form>
+{% endblock %}

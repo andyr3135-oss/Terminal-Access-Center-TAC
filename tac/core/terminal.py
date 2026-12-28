@@ -33,6 +33,7 @@ class Session:
                  on_exit=None, env: dict | None = None, hid: int | None = None, bell=None):
         self.id = secrets.token_urlsafe(12)
         self.argv, self.owner, self.label, self.hid = argv, owner, label, hid
+        self.work = None              # the PIOC ticket this session is for
         self.started = time.time()
         self.seen = time.monotonic()
         self.buf = bytearray()

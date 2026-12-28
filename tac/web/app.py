@@ -13,6 +13,7 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+import threading
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +21,7 @@ from types import SimpleNamespace
 from flask import Flask, abort, flash, jsonify, redirect, render_template, request, send_file, session, url_for
 
 from tac.core import prefs, remote, sessions, ssh
+from tac.core.link import Link, target_name
 from tac.core.ssh import Invalid, Target
 from tac.core.store import Store
 from tac.core.terminal import Terminals
@@ -37,17 +39,19 @@ def data_dir() -> Path:
 
 def create_app(config: dict | None = None) -> Flask:
     app = Flask(__name__)
+    app.add_template_filter(target_name)
     cfg = {"DATA_DIR": data_dir(), "HOME": Path.home(), "LAUNCH_TOKEN": secrets.token_urlsafe(24),
            "TERMINAL": True, "LIMIT_KBIT": int(os.environ.get("TAC_SFTP_LIMIT_KBIT") or 0) or None}
     cfg.update(config or {})
     data = Path(cfg["DATA_DIR"])
-    app.config.update(cfg, SECRET_KEY=secrets.token_bytes(32), SESSION_COOKIE_HTTPONLY=True,
+    app.config.update(cfg, SECRET_KEY=secrets.token_bytes(32), SESSION_COOKIE_NAME="ptac_session", SESSION_COOKIE_HTTPONLY=True,
                       SESSION_COOKIE_SAMESITE="Strict", MAX_CONTENT_LENGTH=64 * 1024)
     store = Store(data / "tac.sqlite3")
     known = data / "known_hosts"
     manager = Manager(store, known, Path(cfg["HOME"]), data, cfg["LIMIT_KBIT"])
     terms = Terminals()
-    app.extensions["tac"] = {"store": store, "known": known, "manager": manager, "terms": terms}
+    link = Link(store, data)
+    app.extensions["tac"] = {"store": store, "known": known, "manager": manager, "terms": terms, "link": link}
     pending: dict[str, dict] = {}
     home = Path(cfg["HOME"])
 
@@ -96,7 +100,7 @@ def create_app(config: dict | None = None) -> Flask:
         if not session.get("in"):
             if request.path.startswith(("/term/", "/api/")) and request.endpoint != "term_page":
                 return jsonify(error="locked"), 401
-            return render_template("locked.html"), 401
+            return render_template("locked.html", again=request.path if request.endpoint == "from_pioc" else None), 401
         if request.endpoint in ("files_put", "files_putdir"):
             request.max_content_length = UPLOAD_LIMIT
             # A folder sends a file part and a path field per file.
@@ -478,14 +482,17 @@ def create_app(config: dict | None = None) -> Flask:
         return redirect(url_for("host", hid=hid))
 
     # -- browser terminal ---------------------------------------------------
-    def session_exit(h):
+    def session_exit(h, about):
         def done(s):
             outcome = s.outcome or "error"
+            if about:
+                about["noted"].wait(10)      # its start is recorded first
+                link.closed(about["id"], s.seconds, outcome)
             store.log("터미널 종료" if s.label.startswith("셸") else "키 설치 종료", h["name"], ssh.display(s.argv),
                       outcome, s.seconds, f"종료 코드 {s.code}")
         return done
 
-    def open_shell(h, mode, cols, rows):
+    def open_shell(h, mode, cols, rows, work=None):
         """A pty running ssh (or ssh-copy-id) for this browser login."""
         t = target(h)
         reason = jump_unready(h)
@@ -500,7 +507,14 @@ def create_app(config: dict | None = None) -> Flask:
             argv, label = remote.copy_id_argv(t, known, pub), "키 설치 · " + h["name"]
         else:
             argv, label = ssh.ssh_argv(t, known, batch=False, tty=True), "셸 · " + h["name"]
-        s = terms.open(argv, owner(), label, cols, rows, on_exit=session_exit(h), env={"HOME": str(home)}, hid=h["id"])
+        about = {"id": "", "noted": threading.Event()} if work else None
+        s = terms.open(argv, owner(), label, cols, rows, on_exit=session_exit(h, about), env={"HOME": str(home)}, hid=h["id"])
+        if work:
+            s.work = work["id"]
+            try:
+                about["id"] = link.opened(work, h["name"])
+            finally:
+                about["noted"].set()
         store.touch_host(h["id"])
         store.log("터미널 시작" if mode != "copy-id" else "키 설치 시작", h["name"], ssh.display(argv), "started")
         return s
@@ -514,6 +528,47 @@ def create_app(config: dict | None = None) -> Flask:
             flash(str(e), "error")
             return redirect(url_for("host", hid=hid) + ("#hostkey" if isinstance(e, api.NeedsHost) else "#auth"))
         return redirect(url_for("work", open=s.id))
+
+    # -- tickets from PIOC -----------------------------------------------------
+    @app.get("/pioc/<code>")
+    def from_pioc(code):
+        """The button on a PIOC ticket leads here with a one-time code."""
+        try:
+            w = link.redeem(code)
+        except Invalid as e:
+            flash(str(e), "error")
+            return redirect(url_for("work"))
+        store.log("PIOC 요청 열기", f"#{w['ticket']:04d}", "", "ok", detail=w["title"])
+        return redirect(url_for("work", ticket=w["id"]) if w["hid"] else url_for("ticket_server", wid=w["id"]))
+
+    @app.route("/works/<wid>", methods=["GET", "POST"])
+    def ticket_server(wid):
+        w = link.work(wid) or abort(404)
+        if request.method == "POST":
+            h = store.host(request.form.get("hid", 0, type=int))
+            if h:
+                link.choose(w, h)
+                store.log("PIOC 요청 서버 선택", f"#{w['ticket']:04d}", "", "ok", detail=h["name"])
+                return redirect(url_for("work", ticket=wid))
+            flash("접속할 서버를 고르세요.", "error")
+        return render_template("ticket.html", w=w, hosts=ctx.host_list(), picked=link.guess(w))
+
+    @app.route("/link", methods=["GET", "POST"])
+    def pioc_link():
+        if request.method == "POST":
+            off = request.form.get("action") == "disconnect"
+            try:
+                if off:
+                    link.disconnect()
+                else:
+                    link.connect(request.form.get("port", ""), request.form.get("key", ""))
+            except Invalid as e:
+                flash(str(e), "error")
+            else:
+                store.log("PIOC 연결 해제" if off else "PIOC 연결", "PIOC", "", "ok")
+                flash("PIOC 연결을 해제했습니다." if off else "PIOC와 연결했습니다.", "ok")
+            return redirect(url_for("pioc_link"))
+        return render_template("link.html", v=link.view())
 
     @app.get("/work")
     def work():
@@ -639,7 +694,7 @@ def create_app(config: dict | None = None) -> Flask:
     def audit():
         return render_template("audit.html", rows=store.audit(200))
 
-    ctx = SimpleNamespace(store=store, known=known, manager=manager, terms=terms, home=home, data=data, owner=owner, target=target,
+    ctx = SimpleNamespace(link=link, store=store, known=known, manager=manager, terms=terms, home=home, data=data, owner=owner, target=target,
                           jump_unready=jump_unready, host_or_404=host_or_404, start_scan=start_scan, quick_add=quick_add,
                           open_shell=open_shell, delete_host=delete_host)
     api.register(app, ctx)

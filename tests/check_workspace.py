@@ -56,6 +56,8 @@ def main():
     for name, host, grp in (("web-01", "192.0.2.10", "운영"), ("web-02", "192.0.2.11", "운영"), ("db-01", "192.0.2.20", "운영"), ("실습 VM", "192.0.2.50", "실습")):
         hid = store.add_host(name=name, host=host, port=22, user="ops", grp=grp)
         ssh.trust(x["known"], store.target(store.host(hid)), [LINE.format(host)])
+    x["link"].port = 8781
+    store.x("insert into works(id,ticket,title,rank,server,service,person,hid,created) values(?,11,'nginx.service 서비스 중단','P2','web-01','nginx.service','이유나',1,datetime('now'))", ("0" * 32,))
     server = make_server("127.0.0.1", 0, app, threaded=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_port}"
@@ -262,13 +264,29 @@ def main():
                 live()
                 p.keyboard.press("Control+Shift+E")
                 live(1)
+            if args.part != "pages":
+                # a PIOC ticket: its bar over the terminal, the command left for the user to run, a report that fails keeps its text
+                p.goto(base + "/work?ticket=" + "0" * 32)
+                expect(p.locator(".tabpanel:not([hidden]) .ticketbar")).to_contain_text("nginx.service 서비스 중단")
+                live()
+                p.locator(".tabpanel:not([hidden]) .ticketbar").get_by_role("button", name="상태 명령 넣기").click()
+                expect(text()).to_contain_text("systemctl status")
+                p.locator(".tabpanel:not([hidden]) .ticketbar").get_by_role("button", name="처리 결과").click()
+                p.get_by_label("처리 내용").fill("설정을 고치고 재시작했습니다.")
+                errors_before = len(errors)
+                p.get_by_role("button", name="해결로 보고").click()
+                expect(p.locator("dialog .flash")).to_contain_text("PIOC가 연결되지 않았습니다")
+                del errors[errors_before:]      # the refused request is in the console, as intended
+                expect(p.get_by_label("처리 내용")).to_have_value("설정을 고치고 재시작했습니다.")
+                p.get_by_role("button", name="취소").click()
+
             if args.part != "flow":
                 # 12) four sizes and two themes
                 for theme in ("light", "dark"):
                     p.evaluate(f"localStorage.setItem('tac-theme','{theme}')")
                     for w, h in SIZES:
                         p.set_viewport_size({"width": w, "height": h})
-                        for name, url in {"index": "/", "work": "/work", "files": "/hosts/1/files", "settings": "/settings", "import": "/hosts/import", "host": "/hosts/1", "new": "/hosts/new", "audit": "/audit"}.items():
+                        for name, url in {"index": "/", "work": "/work", "files": "/hosts/1/files", "settings": "/settings", "import": "/hosts/import", "host": "/hosts/1", "new": "/hosts/new", "audit": "/audit", "link": "/link", "ticket": f"/works/{'0' * 32}"}.items():
                             p.goto(base + url)
                             expect(p.locator("html")).to_have_attribute("data-theme", theme)
                             if name == "work":
@@ -276,7 +294,7 @@ def main():
                                 live(0)
                                 expect(text(0)).to_contain_text("ops@demo")
                             if name == "files":
-                                expect(p.locator("tr[data-name='report.txt']")).to_be_visible()
+                                expect(p.locator("tr[data-name='report.txt']").first).to_be_visible()
                             assert p.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), (name, w, theme)
                             p.screenshot(path=out / f"{name}-{theme}-{w}x{h}.png")
                         p.goto(base + "/work")
