@@ -19,7 +19,7 @@ PTAC · Terminal Access Center
 
 [30초 시작](#30초-시작) · [처음 쓰는 순서](#처음-쓰는-순서) · [주요 기능](#주요-기능) · [화면 갤러리](#화면-갤러리) · [아키텍처](#아키텍처) · [보안 원칙](#보안-원칙) · [검증 기록](#검증-기록) · [로드맵](#로드맵)
 
-**발표 자료** · [PTAC PPT](docs/presentation/PTAC.pptx) · [PDF](docs/presentation/PTAC.pdf) (13장, 시연 영상은 PPT에 포함)
+**발표 자료** · [PTAC PPT](docs/presentation/PTAC.pptx) · [PDF](docs/presentation/PTAC.pdf) (12장, 시연 영상은 PPT에 포함, 글꼴은 [Pretendard](https://github.com/orioncactus/pretendard))
 
 **네 제품이 이어지는 흐름** · PLAC 감지 → PIOC 접수 → PTAC 처리 → PDAS 보고서
 
