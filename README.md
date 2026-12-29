@@ -7,6 +7,10 @@ PTAC · Terminal Access Center
 
 **여러 서버의 SSH 터미널을 탭과 분할 창으로 띄우고, 두 창 SFTP로 파일을 옮기는 로컬 콘솔**
 
+<a href="docs/presentation/PTAC.pdf"><img src="https://raw.githubusercontent.com/andyr3135-oss/Portfolio-Data/main/docs/presentation/web/ptac/01.webp" alt="PTAC 소개 PPT 표지, 누르면 PDF 열기" width="480"></a>
+
+**소개 PPT 8장** · **[바로 보기 (PDF)](docs/presentation/PTAC.pdf)** · [PPT 내려받기](docs/presentation/PTAC.pptx?raw=true) (시연 영상 포함, 편집하려면 [Pretendard](https://github.com/orioncactus/pretendard) 글꼴 필요) · [PPT 6개 모아 보기](https://github.com/andyr3135-oss/Portfolio-Data#ppt-모아-보기)
+
 `사용자@주소`만 넣으면 서버의 호스트 키 지문을 먼저 보여 주고, 확인하면 브라우저 안에서 바로 SSH 터미널이 열립니다. 작업 공간에서는 한 탭을 원하는 만큼 나눠 여러 서버를 나란히 보고, 파일은 왼쪽의 이 PC와 오른쪽의 서버 사이에서 끌어 옮깁니다. 전송이 끊기면 받은 부분부터 이어 보내고 양쪽 파일이 같은지 SHA-256으로 확인합니다. 화면의 모든 작업은 실제로 실행한 OpenSSH 명령과 함께 기록됩니다.
 
 ![stage](https://img.shields.io/badge/stage-네%20번째%20개발판-f59e0b)
@@ -18,8 +22,6 @@ PTAC · Terminal Access Center
 ![theme](https://img.shields.io/badge/Light%20%2F%20Dark-4%20해상도%20검증-475569)
 
 [30초 시작](#30초-시작) · [처음 쓰는 순서](#처음-쓰는-순서) · [주요 기능](#주요-기능) · [화면 갤러리](#화면-갤러리) · [아키텍처](#아키텍처) · [보안 원칙](#보안-원칙) · [검증 기록](#검증-기록) · [로드맵](#로드맵)
-
-**발표 자료** · [PTAC PPT](docs/presentation/PTAC.pptx) · [PDF](docs/presentation/PTAC.pdf) (8장, 시연 영상은 PPT에 포함, 글꼴은 [Pretendard](https://github.com/orioncactus/pretendard))
 
 **네 제품이 이어지는 흐름** · PLAC 감지 → PIOC 접수 → PTAC 처리 → PDAS 보고서
 
