@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/screenshots/hero.png" alt="PTAC 대표 화면: 대상 트리와 분할 터미널, 두 창 SFTP">
+  <img src="docs/screenshots/hero.webp" alt="PTAC 대표 화면: 대상 트리와 분할 터미널, 두 창 SFTP">
 </p>
 
 PTAC · Terminal Access Center
@@ -9,13 +9,7 @@ PTAC · Terminal Access Center
 
 `사용자@주소`만 넣으면 서버의 호스트 키 지문을 먼저 보여 주고, 확인하면 브라우저 안에서 바로 SSH 터미널이 열립니다. 작업 공간에서는 한 탭을 원하는 만큼 나눠 여러 서버를 나란히 보고, 파일은 왼쪽의 이 PC와 오른쪽의 서버 사이에서 끌어 옮깁니다. 전송이 끊기면 받은 부분부터 이어 보내고 양쪽 파일이 같은지 SHA-256으로 확인합니다. 화면의 모든 작업은 실제로 실행한 OpenSSH 명령과 함께 기록됩니다.
 
-![stage](https://img.shields.io/badge/stage-네%20번째%20개발판-f59e0b)
-![Python](https://img.shields.io/badge/Python-3.10+-3776ab)
-![Flask](https://img.shields.io/badge/Flask-웹%20콘솔-0b6f86)
-![xterm.js](https://img.shields.io/badge/xterm.js-브라우저%20터미널-0f172a)
-![Textual](https://img.shields.io/badge/Textual-터미널%20화면-5b21b6)
-![OpenSSH](https://img.shields.io/badge/OpenSSH-ssh%20%C2%B7%20sftp%20%C2%B7%20ssh--copy--id-334155)
-![theme](https://img.shields.io/badge/Light%20%2F%20Dark-4%20해상도%20검증-475569)
+`네 번째 개발판` `Python 3.10+` `Flask 웹 콘솔` `xterm.js 브라우저 터미널` `Textual 터미널 화면` `OpenSSH ssh · sftp · ssh-copy-id` `Light / Dark 4 해상도 검증`
 
 [30초 시작](#30초-시작) · [처음 쓰는 순서](#처음-쓰는-순서) · [주요 기능](#주요-기능) · [화면 갤러리](#화면-갤러리) · [아키텍처](#아키텍처) · [보안 원칙](#보안-원칙) · [검증 기록](#검증-기록) · [로드맵](#로드맵)
 
@@ -23,7 +17,7 @@ PTAC · Terminal Access Center
 
 **네 제품이 이어지는 흐름** · PLAC 감지 → PIOC 접수 → PTAC 처리 → PDAS 보고서
 
-<p align="center"><img src="https://raw.githubusercontent.com/andyr3135-oss/Portfolio-Data/main/docs/screenshots/four-products-demo.gif" alt="PLAC가 멈춘 웹 서비스를 찾아 PIOC에 접수하고, 담당자가 PTAC로 고친 뒤 PDAS 월간 보고서에 집계되는 시연"></p>
+<p align="center"><a href="https://raw.githubusercontent.com/andyr3135-oss/Portfolio-Data/main/docs/screenshots/four-products-demo.gif"><img src="docs/screenshots/four-products-demo.webp" alt="PLAC가 멈춘 웹 서비스를 찾아 PIOC에 접수하고, 담당자가 PTAC로 고친 뒤 PDAS 월간 보고서에 집계되는 시연 (정지 그림, 누르면 재생)" width="640"></a><br>▶ 그림을 누르면 시연이 재생됩니다 (2.3MB)</p>
 
 격리한 시험 서버와 가상 데이터로 촬영했고 기다리는 시간은 줄였습니다.
 
@@ -79,13 +73,13 @@ flowchart LR
 <table>
   <tr><th>주소 한 줄로 시작</th><th>브라우저 SSH 터미널</th></tr>
   <tr>
-    <td><img src="docs/screenshots/quick.png" alt="그룹별 접속 대상 표, 키·경유 선택, 행마다 터미널·파일 버튼"></td>
-    <td><img src="docs/screenshots/terminal.png" alt="브라우저 안의 xterm 터미널에서 명령을 실행한 결과"></td>
+    <td><img src="docs/screenshots/quick.webp" alt="그룹별 접속 대상 표, 키·경유 선택, 행마다 터미널·파일 버튼"></td>
+    <td><img src="docs/screenshots/terminal.webp" alt="브라우저 안의 xterm 터미널에서 명령을 실행한 결과"></td>
   </tr>
   <tr><th>SFTP 파일 탐색기</th><th>올리는 중 · 속도와 진행률</th></tr>
   <tr>
-    <td><img src="docs/screenshots/files.png" alt="이 PC와 서버 폴더를 나란히 둔 파일 탐색기, 크기·시각·권한 열"></td>
-    <td><img src="docs/screenshots/files-uploading.png" alt="업로드 진행률 막대와 초당 전송량"></td>
+    <td><img src="docs/screenshots/files.webp" alt="이 PC와 서버 폴더를 나란히 둔 파일 탐색기, 크기·시각·권한 열"></td>
+    <td><img src="docs/screenshots/files-uploading.webp" alt="업로드 진행률 막대와 초당 전송량"></td>
   </tr>
 </table>
 
@@ -125,67 +119,7 @@ flowchart LR
 화면 갤러리
 ----------
 
-### 작업 공간
-
-<table>
-  <tr><th>탭과 분할 창</th><th>이 PC ↔ 서버 두 창 파일 탐색기</th></tr>
-  <tr>
-    <td><img src="docs/screenshots/workspace.png" alt="한 탭을 세 창으로 나눠 서버 여러 대에 접속한 작업 공간"></td>
-    <td><img src="docs/screenshots/workspace-files.png" alt="작업 공간의 파일 탭: 왼쪽 이 PC, 오른쪽 서버, 아래 전송 목록"></td>
-  </tr>
-  <tr><th>새 탭: 찾아서 바로 접속</th><th>같은 이름이 있을 때</th></tr>
-  <tr>
-    <td><img src="docs/screenshots/workspace-start.png" alt="최근에 쓴 대상 목록과 검색 칸"></td>
-    <td><img src="docs/screenshots/workspace-conflict.png" alt="덮어쓰기, 새 이름으로, 건너뛰기 선택 창"></td>
-  </tr>
-</table>
-
-### 처음 접속하는 서버
-
-<table>
-  <tr><th>호스트 키 지문 확인</th><th>대상 화면: 키 인증 점검 · 로그인 키 · 터미널</th></tr>
-  <tr>
-    <td><img src="docs/screenshots/hostkey.png" alt="처음 보는 서버 안내, ED25519·ECDSA·RSA 지문, 확인란"></td>
-    <td><img src="docs/screenshots/host.png" alt="4단계 진행 표시, 등록된 키, 점검 성공, 로그인 키 만들기와 서버에 키 설치"></td>
-  </tr>
-  <tr><th>접속 목록 가져오기 미리보기</th><th>감사 기록</th></tr>
-  <tr>
-    <td><img src="docs/screenshots/new.png" alt="config에서 찾은 대상 미리보기와 Xshell 파일·폴더 선택"></td>
-    <td><img src="docs/screenshots/audit.png" alt="실행한 OpenSSH 명령과 결과"></td>
-  </tr>
-</table>
-
-### 전송: 중단 → 이어 보내기 → 검증 → 저장
-
-<table>
-  <tr><th>중단됨 (받은 부분 보존)</th><th>이어 보낸 뒤 SHA-256 일치</th></tr>
-  <tr>
-    <td><img src="docs/screenshots/transfer-interrupted.png" alt="중단된 지점의 크기와 이어 보내기 버튼"></td>
-    <td><img src="docs/screenshots/transfer-verified.png" alt="시도 2회, 로컬과 원격 SHA-256이 같음"></td>
-  </tr>
-  <tr><th>받은 파일이 이 PC 폴더에 도착</th><th>다크 테마 터미널</th></tr>
-  <tr>
-    <td><img src="docs/screenshots/files-done.png" alt="왼쪽 이 PC 폴더에 나타난 받은 파일과 검증 완료 표시"></td>
-    <td><img src="docs/screenshots/terminal-dark.png" alt="다크 테마 브라우저 터미널"></td>
-  </tr>
-  <tr><th>점프 호스트를 거친 내부 서버</th><th>폴더 전송: 파일 11개 SHA-256 일치</th></tr>
-  <tr>
-    <td><img src="docs/screenshots/jump.png" alt="경유 호스트 표시, 경유로 받은 호스트 키, 점검 성공, 접속 경로 선택"></td>
-    <td><img src="docs/screenshots/transfer-folder.png" alt="폴더 업로드 완료, 로컬·원격 목록 SHA-256이 같음"></td>
-  </tr>
-  <tr><th>폴더 통째로 받기</th><th>다크 테마 폴더 전송</th></tr>
-  <tr>
-    <td><img src="docs/screenshots/files-folder.png" alt="서버 폴더를 이 PC로 받아 검증을 마친 화면"></td>
-    <td><img src="docs/screenshots/transfer-folder-dark.png" alt="다크 테마의 폴더 전송 상세"></td>
-  </tr>
-  <tr><th>모바일 (390px)</th><th>터미널 화면 (TUI)</th></tr>
-  <tr>
-    <td><img src="docs/screenshots/mobile.png" alt="좁은 화면에서 파일 탐색기"></td>
-    <td><img src="docs/screenshots/tui.png" alt="Textual 대상 목록과 점검 결과"></td>
-  </tr>
-</table>
-
-화면은 `python -m tests.check_browser`가 격리 VM을 대상으로 임시 홈·임시 데이터 폴더에서 촬영했습니다. 지문은 시험 VM의 공개 호스트 키입니다.
+화면 18장은 [PTAC 화면 모음](docs/SCREENS.md)에 따로 두었습니다. 작업 공간, 처음 접속, 중단과 이어 보내기, 폴더 전송, 휴대폰 화면입니다.
 
 아키텍처
 --------
