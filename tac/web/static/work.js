@@ -16,8 +16,8 @@
   // -- look -----------------------------------------------------------------
   const FONTS = { auto: '"JetBrains Mono"', geist: '"Geist Mono"', jetbrains: '"JetBrains Mono"', dejavu: '"DejaVu Sans Mono"', ubuntu: '"Ubuntu Mono"', noto: '"Noto Sans Mono CJK KR"', system: "ui-monospace" };
   const THEMES = {
-    ptac: { background: "#0a1219", foreground: "#dbe7ee", cursor: "#2ccbe9", cursorAccent: "#0a1219", selectionBackground: "#1f5063", black: "#22333f", red: "#ff7b7f", green: "#4fdc9c", yellow: "#f5c66a", blue: "#6db5ff", magenta: "#cf9dff", cyan: "#3fd3ea", white: "#cbd8e0",
-      brightBlack: "#6b8494", brightRed: "#ff9ea1", brightGreen: "#86efbf", brightYellow: "#ffdd99", brightBlue: "#9acdff", brightMagenta: "#e0c0ff", brightCyan: "#86e8f7", brightWhite: "#f4f9fc" },
+    ptac: { background: "#0a101d", foreground: "#e6e8eb", cursor: "#7db4ff", cursorAccent: "#0a101d", selectionBackground: "#24426b", black: "#2a2c31", red: "#ff7b7f", green: "#4fdc9c", yellow: "#f5c66a", blue: "#6db5ff", magenta: "#cf9dff", cyan: "#3fd3ea", white: "#cbd8e0",
+      brightBlack: "#868b94", brightRed: "#ff9ea1", brightGreen: "#86efbf", brightYellow: "#ffdd99", brightBlue: "#9acdff", brightMagenta: "#e0c0ff", brightCyan: "#86e8f7", brightWhite: "#f4f9fc" },
     black: { background: "#000000", foreground: "#e6e6e6", cursor: "#ffffff", selectionBackground: "#4a4a4a", black: "#2e2e2e", red: "#ff6b6b", green: "#5fdc82", yellow: "#f2cc60", blue: "#6cb0ff", magenta: "#d59cff", cyan: "#56d4dd", white: "#d6d6d6",
       brightBlack: "#7d7d7d", brightRed: "#ff9b9b", brightGreen: "#93f0ab", brightYellow: "#ffe08a", brightBlue: "#9ccbff", brightMagenta: "#e7c3ff", brightCyan: "#8ceaf0", brightWhite: "#ffffff" },
     dracula: { background: "#282a36", foreground: "#f8f8f2", cursor: "#f8f8f2", selectionBackground: "#44475a", black: "#21222c", red: "#ff5555", green: "#50fa7b", yellow: "#f1fa8c", blue: "#bd93f9", magenta: "#ff79c6", cyan: "#8be9fd", white: "#f8f8f2",
