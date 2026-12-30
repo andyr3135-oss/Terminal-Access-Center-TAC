@@ -49,17 +49,11 @@ git clone https://github.com/andyr3135-oss/Terminal-Access-Center-TAC.git tac &&
 처음 쓰는 순서
 -------------
 
-```mermaid
-flowchart LR
-    A["주소 한 줄<br/>user@host:port"] --> B["호스트 키 확인<br/>지문을 보고 직접 신뢰"]
-    B --> C["브라우저 터미널<br/>키 또는 비밀번호"]
-    C -->|비밀번호 서버| K["키 만들기 → 서버에 키 설치<br/>다음부터 비밀번호 없이"]
-    B --> F["두 창 파일 탐색기<br/>이 PC ↔ 서버 끌어 옮기기"]
-    K --> F
-    F -->|끊김 · 중단| R["이어 보내기<br/>받은 부분부터"]
-    R --> V["SHA-256 검증<br/>양쪽 값 비교"]
-    F --> V
-```
+서버에 접속해 파일을 보내다 끊겨도 온전하게 끝나는 과정입니다. 누르면 크게 보입니다.
+
+<p align="center"><a href="docs/screenshots/swimlane.webp"><img src="docs/screenshots/swimlane.webp" alt="스윔레인: 파일 전송이 사용자, PTAC, 원격 서버를 오가며 접속, 지문 확인, 전송, 끊김, 재개, 검증 순서로 끝나고 단계마다 기록이 남는다"></a></p>
+
+비밀번호로 접속하는 서버라면 키를 한 번 설치한 뒤부터 비밀번호 없이 접속합니다.
 
 | 단계 | 화면에서 하는 일 | 같은 일을 터미널에서 |
 | --- | --- | --- |
